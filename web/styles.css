@@ -74,3 +74,14 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; margin-
   .acct { grid-template-columns: 30px 44px 1fr; }
   .stats { grid-column: 3; flex-direction: row; align-items: center; justify-content: flex-start; }
 }
+.chip.emotion { background: transparent; border: 1px solid var(--line); color: var(--muted); }
+.stats .chip + .chip { margin-top: -2px; }
+.dossier { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 6px 22px 16px; margin: 18px 0; }
+.dossier h2 { font-size: 18px; margin: 14px 0 4px; }
+.stakes { margin: 10px 0; }
+ol.timeline, ul.background { list-style: none; padding: 0; margin: 8px 0; }
+.timeline li, .background li { display: grid; grid-template-columns: 96px 1fr; gap: 10px; padding: 6px 0;
+  border-top: 1px solid var(--line); font-size: 14px; }
+.background li { grid-template-columns: 96px 1fr; }
+.date { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
+.label { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 12px 0 2px; }

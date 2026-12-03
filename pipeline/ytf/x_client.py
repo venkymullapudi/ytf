@@ -51,7 +51,7 @@ class XClient:
         for i in range(0, len(handles), 100):
             data = self._get("/users/by", {
                 "usernames": ",".join(handles[i:i + 100]),
-                "user.fields": "public_metrics,description,profile_image_url,verified,name",
+                "user.fields": "public_metrics,description,profile_image_url,verified,verified_type,name",
             })
             for u in data.get("data", []):
                 out.append(Account(
@@ -60,6 +60,7 @@ class XClient:
                     description=u.get("description", ""),
                     profile_image_url=u.get("profile_image_url", ""),
                     verified=bool(u.get("verified")),
+                    verified_type=u.get("verified_type", "none"),
                 ))
         return out
 

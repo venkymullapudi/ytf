@@ -15,6 +15,7 @@ class Account:
     description: str = ""
     profile_image_url: str = ""
     verified: bool = False
+    verified_type: str = "none"  # X's label: blue / business / government / none
     tweets_in_window: int = 0
     engagement_in_window: int = 0
     popularity_score: float = 0.0

@@ -24,13 +24,15 @@ def build_index(records: list[dict], meta: dict) -> dict:
     for r in records:
         a = r["account"]
         hits = [h for t in r["tweets"] for h in t["hits"]]
-        cats = Counter(t["intent_category"] for t in r["tweets"] if t.get("intent"))
+        motives = Counter(t["motive"] for t in r["tweets"] if t.get("motive"))
+        emotions = Counter(t["emotion"] for t in r["tweets"] if t.get("emotion"))
         accounts.append({
             "rank": a.get("rank"), "username": a["username"], "name": a["name"],
             "followers": a["followers"], "profile_image_url": a["profile_image_url"],
             "popularity_score": a["popularity_score"], "tweets_in_window": a["tweets_in_window"],
             "tweets_analyzed": len(r["tweets"]), "status": r["status"], "summary": r["summary"],
-            "top_intent": cats.most_common(1)[0][0] if cats else None,
+            "top_motive": motives.most_common(1)[0][0] if motives else None,
+            "top_emotion": emotions.most_common(1)[0][0] if emotions else None,
             "hits": len(hits), "best_score": max((h["score"] for h in hits), default=None),
         })
         for t in r["tweets"]:
@@ -38,6 +40,7 @@ def build_index(records: list[dict], meta: dict) -> dict:
                 leaderboard.append({
                     "username": a["username"], "name": a["name"], "tweet_id": t["id"],
                     "tweet_url": t["url"], "tweet_text": t["text"], "intent": t["intent"],
+                    "motive": t["motive"], "emotion": t["emotion"], "benefit": t["benefit"],
                     "reply_id": h["id"], "reply_author": h["author_username"],
                     "reply_text": h["text"], "reply_likes": h["likes"],
                     "score": h["score"], "reason": h["reason"],

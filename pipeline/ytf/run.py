@@ -2,11 +2,14 @@
 
 Each run is incremental. The pipeline keeps state between runs (a private store), and:
   1. deletes every post older than the 48-hour window (and its replies and analysis),
-  2. re-ranks the top-N accounts from the full candidate pool every few hours
+  2. re-ranks the top-N accounts from the full candidate pool every few hours, keeping only
+     individuals (brands, outlets, offices, groups and bots are filtered out; cached)
      (otherwise only fetches posts newer than the last one seen),
   3. refreshes engagement numbers for the posts it tracks, and drops deleted posts,
   4. pulls new replies (since the last one seen) on every post whose reply count rose,
-  5. runs the Claude intent analysis only for posts it has not analysed yet,
+  5. keeps a 3-month news dossier per person (built once, updated daily, rebuilt every 2 weeks),
+     and runs the Claude analysis (motive, emotion, benefit, correlated with the dossier)
+     only for posts it has not analysed yet,
   6. scores only replies that have not been scored yet (a capped batch per post per run),
   7. refreshes likes on ranked replies, republishes the site JSON, and deletes files
      for accounts that left the list.
@@ -23,7 +26,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from . import accounts as account_pool
-from .analyze import AnalysisRefused, Analyzer
+from .analyze import ANALYSIS_FIELDS, AnalysisRefused, Analyzer, Research
 from .config import Config
 from .models import Account, Reply, Tweet, to_dict
 from .publish import publish
@@ -32,13 +35,14 @@ from .x_client import XClient, popularity, window_start
 
 log = logging.getLogger("ytf")
 STATE_KEY = "state.json"
-STATE_VERSION = 3
+STATE_VERSION = 4
 TWEET_METRICS = ("likes", "retweets", "replies_count", "quotes", "impressions")
 
 
 # ---------------------------------------------------------------- state helpers
 def empty_state() -> dict:
-    return {"version": STATE_VERSION, "selected_at": None, "accounts": {}}
+    # classified: username -> {"is_individual", "reason"}; cached across runs, never expires.
+    return {"version": STATE_VERSION, "selected_at": None, "accounts": {}, "classified": {}}
 
 
 def _ts(s: str | None) -> datetime | None:
@@ -105,16 +109,39 @@ def rescore_account(acc: dict) -> None:
 
 
 def new_account_state(a: Account) -> dict:
-    return {"account": to_dict(a), "since_id": None, "summary": "", "research_sources": [], "tweets": {}}
+    return {"account": to_dict(a), "since_id": None, "summary": "", "research_sources": [], "tweets": {},
+            "dossier": None}
 
 
 # ---------------------------------------------------------------- fetching
-def refresh_accounts(state: dict, x, cfg: Config, since: datetime, now: datetime, candidates: list[str]) -> None:
+def individuals_only(users: list[Account], state: dict, analyzer) -> list[Account]:
+    """Keep accounts run by one identifiable person. X's business/government labels are excluded
+    outright; the rest are classified by Claude once and cached."""
+    cache = state.setdefault("classified", {})
+    for u in users:
+        if u.verified_type in ("business", "government") and u.username.lower() not in cache:
+            cache[u.username.lower()] = {"is_individual": False, "reason": f"X label: {u.verified_type}"}
+    todo = [u for u in users if u.username.lower() not in cache]
+    for i in range(0, len(todo), 50):
+        try:
+            cache.update(analyzer.classify_accounts(todo[i:i + 50]))
+        except Exception as e:  # noqa: BLE001 - unclassified accounts are left out and retried later
+            log.warning("account classification failed: %s", e)
+    kept = [u for u in users if cache.get(u.username.lower(), {}).get("is_individual")]
+    left_out = sorted(u.username for u in users if u not in kept)
+    if left_out:
+        log.info("not individuals (or not yet classified), left out: %s", left_out)
+    return kept
+
+
+def refresh_accounts(state: dict, x, cfg: Config, since: datetime, now: datetime, candidates: list[str],
+                     analyzer=None) -> None:
     selected_at = _ts(state.get("selected_at"))
     reselect = not state["accounts"] or not selected_at or now - selected_at >= timedelta(hours=cfg.reselect_hours)
     handles = candidates if reselect else [a["account"]["username"] for a in state["accounts"].values()]
     users = x.lookup_users(handles)
     log.info("%s: %d accounts looked up", "re-ranking" if reselect else "refreshing", len(users))
+    users = individuals_only(users, state, analyzer)
 
     pool: dict[str, dict] = {}
     for u in users:
@@ -207,6 +234,23 @@ def unscored(rec: dict, limit: int) -> list[Reply]:
             for r in todo[:limit]]
 
 
+def ensure_dossier(acc: dict, account: Account, cfg: Config, analyzer, now: datetime) -> None:
+    """Build the 3-month dossier if missing or stale; otherwise add the latest news once a day."""
+    d = acc.get("dossier")
+    built, updated = _ts((d or {}).get("built_at")), _ts((d or {}).get("updated_at"))
+    full = not d or not built or now - built >= timedelta(days=cfg.dossier_rebuild_days)
+    if not full and updated and now - updated < timedelta(hours=cfg.dossier_update_hours):
+        return
+    today, start = now.strftime("%Y-%m-%d"), (now - timedelta(days=cfg.dossier_days)).strftime("%Y-%m-%d")
+    try:
+        r = analyzer.build_dossier(account, today, start, existing=None if full else d)
+    except Exception as e:  # noqa: BLE001 - analysis continues with the old dossier (or none)
+        log.warning("dossier for @%s failed: %s", account.username, e)
+        return
+    acc["dossier"] = {"text": r.brief, "sources": r.sources[-150:], "window_start": start,
+                      "built_at": _iso(now) if full else d["built_at"], "updated_at": _iso(now)}
+
+
 def process_account(acc: dict, cfg: Config, x, analyzer, now: datetime) -> dict:
     account = Account(**{k: v for k, v in acc["account"].items() if k in Account.__dataclass_fields__})
     stats = {"analysed": 0, "replies_fetched": 0, "replies_scored": 0}
@@ -221,7 +265,13 @@ def process_account(acc: dict, cfg: Config, x, analyzer, now: datetime) -> dict:
         except Exception as e:  # noqa: BLE001
             log.warning("replies for %s failed: %s", rec["id"], e)
 
-    # 2. Posts not analysed yet: research + intent, scoring a first batch of replies.
+    # 2. Background: the person's last 3 months of news.
+    ensure_dossier(acc, account, cfg, analyzer, now)
+    d = acc.get("dossier") or {}
+    dossier = Research(brief=d.get("text", ""), sources=d.get("sources", []))
+
+    # 3. Posts not analysed yet: trigger research + analysis correlated with the dossier,
+    #    scoring a first batch of replies.
     new = [r for r in tracked if r["analysis"] is None]
     new_ids = {r["id"] for r in new}
     for batch in _chunks(new, 10):
@@ -230,11 +280,12 @@ def process_account(acc: dict, cfg: Config, x, analyzer, now: datetime) -> dict:
             t = rec_tweet(rec)
             t.replies = unscored(rec, cfg.max_replies_scored_per_run)
             tweets.append(t)
-        earlier = [{"text": r["text"], "intent": r["analysis"].get("intent", "")}
+        earlier = [{k: r["text"] if k == "text" else r["analysis"].get(k, "")
+                    for k in ("text", "intent", "motive", "emotion", "benefit")}
                    for r in acc["tweets"].values() if r["analysis"] and r["analysis"].get("status") == "ok"]
         try:
-            research = analyzer.research(account, tweets, now.strftime("%Y-%m-%d"))
-            verdict = analyzer.judge(account, tweets, research, earlier=earlier)
+            research = analyzer.research(account, tweets, now.strftime("%Y-%m-%d"), dossier.brief)
+            verdict = analyzer.judge(account, tweets, research, earlier=earlier, dossier=dossier)
         except AnalysisRefused as e:
             log.warning("%s", e)
             for rec in batch:  # don't retry every 30 minutes
@@ -246,8 +297,7 @@ def process_account(acc: dict, cfg: Config, x, analyzer, now: datetime) -> dict:
             if not v:
                 continue
             rec["analysis"] = {"status": "ok", "analyzed_at": _iso(now),
-                               **{k: v[k] for k in ("intent", "intent_category", "why_now",
-                                                    "confidence", "news_links")}}
+                               **{k: v[k] for k in ANALYSIS_FIELDS}}
             for sc in v.get("replies", []):
                 if sc["reply_id"] in rec["replies"]:
                     rec["replies"][sc["reply_id"]].update(score=sc["score"], reason=sc["reason"])
@@ -259,7 +309,7 @@ def process_account(acc: dict, cfg: Config, x, analyzer, now: datetime) -> dict:
         acc["research_sources"] = (acc["research_sources"]
                                    + [src for src in research.sources if src["url"] not in known])[-60:]
 
-    # 3. Analysed posts: score replies that are still unscored, against the established intent.
+    # 4. Analysed posts: score replies that are still unscored, against the established intent.
     for rec in tracked:
         a = rec["analysis"]
         if not a or a.get("status") != "ok" or rec["id"] in new_ids:
@@ -310,7 +360,7 @@ def account_record(acc: dict, threshold: int) -> dict:
         tweets.append({
             **{k: rec[k] for k in ("id", "text", "created_at", *TWEET_METRICS)},
             "url": f"https://x.com/{acc['account']['username']}/status/{rec['id']}",
-            **{k: a[k] for k in ("intent", "intent_category", "why_now", "confidence", "news_links")},
+            **{k: a.get(k) for k in ANALYSIS_FIELDS},
             "analyzed_at": a["analyzed_at"],
             "replies_scored": sum(1 for r in replies if r["score"] is not None),
             "replies_pending": sum(1 for r in replies if r["score"] is None),
@@ -323,6 +373,7 @@ def account_record(acc: dict, threshold: int) -> dict:
         "status": "ok" if tweets or not pending else "pending",
         "summary": acc["summary"],
         "research_sources": acc["research_sources"],
+        "dossier": {k: (acc.get("dossier") or {}).get(k) for k in ("text", "sources", "window_start", "updated_at")},
         "tweets": tweets,
     }
 
@@ -343,7 +394,7 @@ def run(cfg: Config, demo: bool = False, now: datetime | None = None, x=None, an
         x, analyzer, candidates = x or FakeXClient(now), analyzer or DemoAnalyzer(), DEMO_HANDLES
     else:
         x = x or XClient(cfg.x_bearer_token)
-        analyzer = analyzer or Analyzer(cfg.model, cfg.web_searches_per_account)
+        analyzer = analyzer or Analyzer(cfg.model, cfg.web_searches_per_account, cfg.dossier_searches)
         candidates = account_pool.candidates()
 
     if not state_store.try_lock(cfg.lock_stale_seconds):
@@ -352,11 +403,14 @@ def run(cfg: Config, demo: bool = False, now: datetime | None = None, x=None, an
     try:
         state = state_store.read_json(STATE_KEY)
         if not state or state.get("version") != STATE_VERSION:
+            # Keep the (expensive) classification cache across format changes.
+            classified = (state or {}).get("classified", {})
             state = empty_state()
+            state["classified"] = classified
         removed = prune(state, since)
         log.info("deleted %d posts older than %d hours", removed, cfg.window_hours)
 
-        refresh_accounts(state, x, cfg, since, now, candidates)
+        refresh_accounts(state, x, cfg, since, now, candidates, analyzer)
         refresh_metrics(state, x)
         # Save fetched data before the (slow) analysis so a crash loses little.
         state_store.write_json(STATE_KEY, state)

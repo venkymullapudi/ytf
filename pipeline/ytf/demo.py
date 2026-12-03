@@ -9,25 +9,28 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime, timedelta
 
-from .analyze import Research
+from .analyze import Research, sanitize
 from .models import Account, Reply, Tweet
 
+# (handle, name, followers, bio, X verified_type). The last two are not individuals: the outlet is
+# caught by the classifier, the company by X's "business" label.
 _PEOPLE = [
-    ("demo_founder", "Demo Founder (fictional)", 41_000_000, "Builds rockets and apps. Fictional."),
-    ("demo_senator", "Demo Senator (fictional)", 12_500_000, "Represents a made-up state."),
-    ("demo_popstar", "Demo Popstar (fictional)", 88_000_000, "New album out Friday. Fictional."),
-    ("demo_investor", "Demo Investor (fictional)", 3_200_000, "Long-term thinker. Fictional."),
-    ("demo_newsdesk", "Demo Newsdesk (fictional)", 60_000_000, "Breaking news. Fictional outlet."),
+    ("demo_founder", "Demo Founder (fictional)", 41_000_000, "Builds rockets and apps. Fictional.", "blue"),
+    ("demo_senator", "Demo Senator (fictional)", 12_500_000, "Represents a made-up state.", "blue"),
+    ("demo_popstar", "Demo Popstar (fictional)", 88_000_000, "New album out Friday. Fictional.", "blue"),
+    ("demo_investor", "Demo Investor (fictional)", 3_200_000, "Long-term thinker. Fictional.", "none"),
+    ("demo_newsdesk", "Demo Newsdesk (fictional)", 60_000_000, "Breaking news. Fictional outlet.", "none"),
+    ("demo_brandco", "Demo BrandCo (fictional)", 20_000_000, "Official account. Fictional company.", "business"),
 ]
 DEMO_HANDLES = [p[0] for p in _PEOPLE]
 
 _POSTS = [
-    ("Big announcement tomorrow. You won't want to miss it.", "promote"),
-    ("The vote today was a disgrace. We will keep fighting.", "rally_supporters"),
-    ("Rates are going nowhere. Position accordingly.", "persuade"),
-    ("Grateful for every one of you. Tour dates soon.", "announce"),
+    ("Big announcement tomorrow. You won't want to miss it.", ("business", "calculated")),
+    ("The vote today was a disgrace. We will keep fighting.", ("political_power", "spite")),
+    ("Rates are going nowhere. Position accordingly.", ("financial_markets", "calculated")),
+    ("Grateful for every one of you. Tour dates soon.", ("self_promotion", "gratitude")),
 ]
-INTENTS = dict(_POSTS)
+MOTIVES = dict(_POSTS)
 
 _REPLIES = [
     ("This is about the earnings call next week, obviously.", 91),
@@ -53,8 +56,9 @@ def tweet_id(created: datetime, account_index: int) -> str:
 class FakeXClient:
     def __init__(self, now: datetime):
         self.accounts = {
-            user: Account(id=str(1000 + i), username=user, name=name, followers=f, description=bio)
-            for i, (user, name, f, bio) in enumerate(_PEOPLE)
+            user: Account(id=str(1000 + i), username=user, name=name, followers=f, description=bio,
+                          verified_type=vt)
+            for i, (user, name, f, bio, vt) in enumerate(_PEOPLE)
         }
         self.tweets: dict[str, list[Tweet]] = {a.id: [] for a in self.accounts.values()}
         self.replies_by_tweet: dict[str, list[Reply]] = {}
@@ -105,9 +109,28 @@ class FakeXClient:
 
 class DemoAnalyzer:
     def __init__(self):
-        self.calls = {"research": 0, "judge": 0, "score_replies": 0}
+        self.calls = {"classify": 0, "dossier_full": 0, "dossier_update": 0,
+                      "research": 0, "judge": 0, "score_replies": 0}
+        self.classified: list[str] = []
 
-    def research(self, account, tweets, today) -> Research:
+    def classify_accounts(self, accounts) -> dict:
+        self.calls["classify"] += 1
+        self.classified += [a.username for a in accounts]
+        return {a.username.lower(): {"is_individual": "outlet" not in a.description and "company" not in a.description,
+                                     "reason": "demo rule"} for a in accounts}
+
+    def build_dossier(self, account, today, window_start, existing=None) -> Research:
+        self.calls["dossier_update" if existing else "dossier_full"] += 1
+        url = f"https://example.com/dossier/{account.username}"
+        return Research(
+            brief=(f"STAKES: {account.name} has a product launch and a lawsuit in play (demo).\n"
+                   f"TIMELINE:\n- {today} | Latest demo development | Example | {url}/latest\n"
+                   f"- {window_start} | Lawsuit filed against their company (demo) | Example | {url}/lawsuit"),
+            sources=[{"title": "Example: latest", "url": f"{url}/latest"},
+                     {"title": "Example: lawsuit", "url": f"{url}/lawsuit"}],
+        )
+
+    def research(self, account, tweets, today, dossier="") -> Research:
         self.calls["research"] += 1
         return Research(
             brief=f"Demo brief for @{account.username}: https://example.com/news/{account.username}",
@@ -120,24 +143,33 @@ class DemoAnalyzer:
         return {"reply_id": r.id, "score": s,
                 "reason": "Names the concrete trigger." if s >= 80 else "Does not address the motive."}
 
-    def judge(self, account, tweets, research, earlier=None) -> dict:
+    def judge(self, account, tweets, research, earlier=None, dossier=None) -> dict:
         self.calls["judge"] += 1
-        return {
-            "account_summary": f"{account.name} spent the last two days on announcements and replies "
-                               "to critics (demo data).",
+        dossier = dossier or Research(brief="")
+        result = {
+            "account_summary": f"{account.name}'s posts in the last two days protect a product launch and "
+                               "push back on a lawsuit (demo data).",
             "tweets": [
                 {
                     "tweet_id": t.id,
-                    "intent": "Build anticipation ahead of a scheduled event and steer the news cycle (demo).",
-                    "intent_category": INTENTS.get(t.text, "other"),
+                    "intent": "Build anticipation and steer the news cycle away from the lawsuit (demo).",
+                    "motive": MOTIVES.get(t.text, ("other", "other"))[0],
+                    "emotion": MOTIVES.get(t.text, ("other", "other"))[1],
+                    "benefit": "Keeps attention on the launch while the lawsuit headlines fade (demo).",
+                    "why_this_way": "Teaser tone invites speculation and reposts (demo).",
                     "why_now": "Timed a day before a widely covered event (demo).",
                     "confidence": 60 + _h(t.id) % 35,
+                    "background": [{**src, "date": "2026-09-15", "connection": "Same dispute (demo)."}
+                                   for src in dossier.sources[1:2]]
+                                  + [{"title": "Invented", "url": "https://invented.example", "date": "",
+                                      "connection": "should be dropped"}],
                     "news_links": research.sources,
                     "replies": [self._score(r) for r in t.replies],
                 }
                 for t in tweets
             ],
         }
+        return sanitize(result, tweets, research, dossier)
 
     def score_replies(self, account, tweet, analysis) -> list[dict]:
         self.calls["score_replies"] += 1

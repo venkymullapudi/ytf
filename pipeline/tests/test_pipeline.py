@@ -43,7 +43,7 @@ def test_first_run_publishes_index_and_accounts(tmp_path):
     for t in detail["tweets"]:
         assert all(h["score"] >= 80 for h in t["hits"])
         assert [h["rank"] for h in t["hits"]] == list(range(1, len(t["hits"]) + 1))
-    assert an.calls["judge"] == 5  # one per account
+    assert an.calls["judge"] == 4  # one per individual (the outlet and the company are left out)
     assert not os.path.exists(tmp_path / "state" / "run.lock")
 
 
@@ -177,11 +177,53 @@ def test_threshold_is_configurable(tmp_path):
     assert all(h["score"] >= 90 for h in index["leaderboard"])
 
 
+def test_only_individuals_are_tracked_and_classification_is_cached(tmp_path):
+    c, x, an = setup(tmp_path, reselect_hours=6)
+    index = run(c, demo=True, now=T0, x=x, analyzer=an)
+    names = {a["username"] for a in index["accounts"]}
+    assert "demo_newsdesk" not in names  # caught by the classifier (an outlet)
+    assert "demo_brandco" not in names  # X "business" label, never sent to the model
+    assert "demo_brandco" not in an.classified
+    assert names == {"demo_founder", "demo_senator", "demo_popstar", "demo_investor"}
+    calls = an.calls["classify"]
+    run(c, demo=True, now=T0 + timedelta(hours=7), x=x, analyzer=an)  # re-rank: everyone already cached
+    assert an.calls["classify"] == calls
+
+
+def test_dossier_is_built_once_updated_daily_and_rebuilt(tmp_path):
+    c, x, an = setup(tmp_path, dossier_update_hours=24, dossier_rebuild_days=14)
+    run(c, demo=True, now=T0, x=x, analyzer=an)
+    assert an.calls["dossier_full"] == 4 and an.calls["dossier_update"] == 0
+    run(c, demo=True, now=T0 + timedelta(hours=1), x=x, analyzer=an)
+    assert an.calls["dossier_full"] == 4 and an.calls["dossier_update"] == 0
+    x.post("demo_popstar", "Grateful for every one of you. Tour dates soon.", T0 + timedelta(hours=24))
+    run(c, demo=True, now=T0 + timedelta(hours=25), x=x, analyzer=an)
+    assert an.calls["dossier_update"] >= 1
+    d = state(tmp_path)["accounts"]["demo_popstar"]["dossier"]
+    assert d["built_at"] == T0.isoformat(timespec="seconds")
+    assert d["window_start"] == (T0 + timedelta(hours=25) - timedelta(days=90)).strftime("%Y-%m-%d")
+
+
+def test_analysis_has_motive_emotion_benefit_and_dossier_links(tmp_path):
+    c, x, an = setup(tmp_path)
+    run(c, demo=True, now=T0, x=x, analyzer=an)
+    with open(tmp_path / "site" / "accounts" / "demo_senator.json") as f:
+        detail = json.load(f)
+    assert "STAKES" in detail["dossier"]["text"] and detail["dossier"]["sources"]
+    vote = next(t for t in detail["tweets"] if "vote" in t["text"])
+    assert (vote["motive"], vote["emotion"]) == ("political_power", "spite")
+    assert vote["benefit"] and vote["why_this_way"]
+    assert [b["url"] for b in vote["background"]] == ["https://example.com/dossier/demo_senator/lawsuit"]
+    with open(tmp_path / "site" / "latest.json") as f:
+        index = json.load(f)
+    assert all(a["top_motive"] for a in index["accounts"])
+
+
 def test_sanitize_drops_invented_ids_and_links():
     t = Tweet(id="1", text="x", created_at="", replies=[Reply(id="r1", author_username="a", text="y")])
     research = Research(brief="see https://real.example/a.", sources=[])
     out = sanitize({"account_summary": "", "tweets": [
-        {"tweet_id": "1", "confidence": 140, "news_links": [
+        {"tweet_id": "1", "confidence": 140, "background": [], "news_links": [
             {"title": "ok", "url": "https://real.example/a"}, {"title": "made up", "url": "https://fake"}],
          "replies": [{"reply_id": "r1", "score": 120, "reason": ""},
                      {"reply_id": "nope", "score": 99, "reason": ""}]},
