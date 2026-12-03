@@ -1,0 +1,35 @@
+name: Deploy
+# Builds the pipeline image, pushes it to ECR, and publishes the static site to S3/CloudFront.
+# Needs the repository variables printed by `terraform output github_variables`.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency: deploy
+
+jobs:
+  deploy:
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and push pipeline image
+        working-directory: pipeline
+        run: |
+          docker build -t "${{ vars.ECR_REPOSITORY }}:${{ github.sha }}" -t "${{ vars.ECR_REPOSITORY }}:latest" .
+          docker push --all-tags "${{ vars.ECR_REPOSITORY }}"
+      - name: Publish site
+        run: |
+          aws s3 sync web/ "s3://${{ vars.SITE_BUCKET }}/" --delete --exclude "data/*" \
+            --cache-control "public, max-age=300"
+          aws cloudfront create-invalidation --distribution-id "${{ vars.CLOUDFRONT_ID }}" --paths "/*"

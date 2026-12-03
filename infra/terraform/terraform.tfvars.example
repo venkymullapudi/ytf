@@ -1,0 +1,6 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+claude_model = "<claude-model-id>"
+# domain              = "ytf.dev"
+# region              = "us-east-1"
+# schedule_expression = "cron(0 6 ? * MON *)"   # weekly; use "cron(0 6 * * ? *)" for a daily rolling 7-day window
+# create_hosted_zone  = false                    # true only if the domain is NOT registered via Route 53 Domains
