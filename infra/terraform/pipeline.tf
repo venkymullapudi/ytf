@@ -17,6 +17,26 @@ resource "aws_ecr_lifecycle_policy" "pipeline" {
   })
 }
 
+# Private bucket for the pipeline's memory between runs (and its run lock). Not served by CloudFront.
+resource "aws_s3_bucket" "state" {
+  bucket = "${local.name}-state-${data.aws_caller_identity.me.account_id}"
+}
+
+resource "aws_s3_bucket_public_access_block" "state" {
+  bucket                  = aws_s3_bucket.state.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "state" {
+  bucket = aws_s3_bucket.state.id
+  rule {
+    apply_server_side_encryption_by_default { sse_algorithm = "AES256" }
+  }
+}
+
 # Secret values are set out of band (see README), never in Terraform state.
 resource "aws_secretsmanager_secret" "x_bearer" {
   name = "${local.name}/x-bearer-token"
@@ -78,8 +98,13 @@ resource "aws_iam_role_policy" "task" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Effect = "Allow", Action = ["s3:PutObject"], Resource = "${aws_s3_bucket.site.arn}/data/*" },
-      { Effect = "Allow", Action = ["cloudfront:CreateInvalidation"], Resource = aws_cloudfront_distribution.site.arn },
+      { Effect = "Allow", Action = ["s3:PutObject", "s3:DeleteObject"], Resource = "${aws_s3_bucket.site.arn}/data/*" },
+      {
+        Effect    = "Allow", Action = ["s3:ListBucket"], Resource = aws_s3_bucket.site.arn,
+        Condition = { StringLike = { "s3:prefix" = ["data/*"] } }
+      },
+      { Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], Resource = "${aws_s3_bucket.state.arn}/*" },
+      { Effect = "Allow", Action = ["s3:ListBucket"], Resource = aws_s3_bucket.state.arn },
     ]
   })
 }
@@ -105,7 +130,7 @@ resource "aws_ecs_task_definition" "pipeline" {
       { name = "YTF_TOP_N", value = tostring(var.top_n) },
       { name = "YTF_SCORE_THRESHOLD", value = tostring(var.score_threshold) },
       { name = "YTF_S3_BUCKET", value = aws_s3_bucket.site.id },
-      { name = "YTF_CLOUDFRONT_ID", value = aws_cloudfront_distribution.site.id },
+      { name = "YTF_STATE_BUCKET", value = aws_s3_bucket.state.id },
     ]
     secrets = [
       { name = "X_BEARER_TOKEN", valueFrom = aws_secretsmanager_secret.x_bearer.arn },
@@ -190,6 +215,6 @@ resource "aws_scheduler_schedule" "pipeline" {
         assign_public_ip = true
       }
     }
-    retry_policy { maximum_retry_attempts = 1 }
+    retry_policy { maximum_retry_attempts = 0 } # the next run is only 30 minutes away
   }
 }

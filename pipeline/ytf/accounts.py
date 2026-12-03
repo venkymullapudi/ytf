@@ -1,6 +1,6 @@
 """Candidate pool of high-profile X accounts.
 
-The weekly run looks every candidate up on the X API, drops the ones that did not
+Every few hours the pipeline looks every candidate up on the X API, drops the ones that did not
 post in the window, ranks the rest by reach x activity, and keeps the top N
 (default 100). Keep the pool larger than N so quiet accounts can drop out.
 

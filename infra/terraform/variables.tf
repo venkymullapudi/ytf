@@ -22,9 +22,9 @@ variable "claude_model" {
 }
 
 variable "schedule_expression" {
-  description = "EventBridge Scheduler expression for the pipeline run (UTC). Default: every Monday 06:00."
+  description = "EventBridge Scheduler expression for the pipeline run. Runs are incremental, and an overlapping run exits at once."
   type        = string
-  default     = "cron(0 6 ? * MON *)"
+  default     = "rate(30 minutes)"
 }
 
 variable "top_n" {

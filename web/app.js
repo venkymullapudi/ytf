@@ -59,7 +59,7 @@
   function renderHome(d) {
     document.getElementById("threshold").textContent = d.threshold;
     document.getElementById("meta").textContent =
-      `Week of ${setMeta(d)} · ${d.accounts.length} accounts · ${d.leaderboard.length} replies nailed it` +
+      `Last 7 days (${setMeta(d)}) · ${d.accounts.length} accounts · ${d.leaderboard.length} replies nailed it` +
       (d.demo ? " · showing fictional demo data" : "");
 
     const list = document.getElementById("accounts");
@@ -118,9 +118,9 @@
       el("div", null,
         el("h1", null, a.name, " ", el("span", { class: "rankbig" }, `#${a.rank}`)),
         el("p", { class: "handle" }, link(`https://x.com/${a.username}`, `@${a.username}`),
-          ` · ${fmtNum(a.followers)} followers · ${a.tweets_in_window} posts this week`),
+          ` · ${fmtNum(a.followers)} followers · ${a.tweets_in_window} posts in the last 7 days`),
         d.summary ? el("p", { class: "summary" }, d.summary) : null,
-        d.status === "declined" ? el("p", { class: "muted" }, "Analysis unavailable for this account this week.") : null));
+        d.status === "pending" ? el("p", { class: "muted" }, "New posts are being analysed. Check back in a few minutes.") : null));
 
     const threshold = d.meta.threshold;
     document.getElementById("tweets").replaceChildren(...d.tweets.map((t) =>
@@ -168,7 +168,7 @@
       }
     } catch (e) {
       const target = document.getElementById("meta") || document.getElementById("profile");
-      target.replaceChildren(el("p", { class: "meta" }, "Couldn't load this week's data yet. Check back soon."));
+      target.replaceChildren(el("p", { class: "meta" }, "Couldn't load the data yet. Check back soon."));
       console.error(e);
     }
   }

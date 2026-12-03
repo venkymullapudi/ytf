@@ -75,6 +75,20 @@ resource "aws_s3_bucket_versioning" "site" {
   versioning_configuration { status = "Enabled" }
 }
 
+# Deleted or overwritten objects (e.g. posts older than 7 days) are kept as old versions;
+# expire those after a day so removed data is actually gone.
+resource "aws_s3_bucket_lifecycle_configuration" "site" {
+  bucket = aws_s3_bucket.site.id
+  rule {
+    id     = "expire-old-versions"
+    status = "Enabled"
+    filter {}
+    noncurrent_version_expiration { noncurrent_days = 1 }
+    expiration { expired_object_delete_marker = true }
+  }
+  depends_on = [aws_s3_bucket_versioning.site]
+}
+
 # ---------- CDN ----------
 resource "aws_cloudfront_origin_access_control" "site" {
   name                              = "${local.name}-oac"

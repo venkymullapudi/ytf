@@ -1,19 +1,22 @@
-"""Write the static JSON the site reads, and optionally push it to S3 + invalidate CloudFront.
+"""Write the JSON the site reads, and delete files that should no longer exist.
 
-Layout (under out_dir, mirrored to s3://bucket/data/):
+Layout (local out_dir, or s3://<site bucket>/data/):
   latest.json                     index: accounts ranked, global leaderboard of 80+ replies
-  accounts/<username>.json        full per-account detail
-  archive/<YYYY-MM-DD>/...        the same files, kept per run
+  accounts/<username>.json        full per-account detail (posts from the last 7 days only)
+
+No history is kept: every run overwrites these files, and accounts that leave the
+list have their file deleted.
 """
 
 from __future__ import annotations
 
-import json
 import logging
-import os
 from collections import Counter
 
 log = logging.getLogger(__name__)
+
+# The pipeline runs every 30 minutes; let CloudFront and browsers cache for a minute.
+CACHE = "public, max-age=60"
 
 
 def build_index(records: list[dict], meta: dict) -> dict:
@@ -46,46 +49,16 @@ def build_index(records: list[dict], meta: dict) -> dict:
     return {**meta, "accounts": accounts, "leaderboard": leaderboard}
 
 
-def _write(path: str, obj) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=1)
-
-
-def publish(records: list[dict], meta: dict, cfg) -> dict:
+def publish(records: list[dict], meta: dict, store) -> dict:
     index = build_index(records, meta)
-    day = meta["generated_at"][:10]
-    files: dict[str, object] = {"latest.json": index}
+    wanted = set()
     for r in records:
-        files[f"accounts/{r['account']['username'].lower()}.json"] = {**r, "meta": meta}
-    for rel, obj in list(files.items()):
-        files[f"archive/{day}/{rel}"] = obj
-    for rel, obj in files.items():
-        _write(os.path.join(cfg.out_dir, rel), obj)
-    log.info("wrote %d files to %s", len(files), cfg.out_dir)
-
-    if cfg.s3_bucket:
-        _upload(files, cfg)
+        key = f"accounts/{r['account']['username'].lower()}.json"
+        wanted.add(key)
+        store.write_json(key, {**r, "meta": meta}, cache_control=CACHE)
+    store.write_json("latest.json", index, cache_control=CACHE)  # last, so it never points at missing files
+    stale = [k for k in store.list("accounts/") if k.endswith(".json") and k not in wanted]
+    for k in stale:
+        store.delete(k)
+    log.info("published %d account files, deleted %d stale", len(wanted), len(stale))
     return index
-
-
-def _upload(files: dict, cfg) -> None:
-    import time
-
-    import boto3
-
-    s3 = boto3.client("s3")
-    for rel, obj in files.items():
-        cache = "public, max-age=31536000, immutable" if rel.startswith("archive/") else "public, max-age=300"
-        s3.put_object(
-            Bucket=cfg.s3_bucket, Key=f"data/{rel}",
-            Body=json.dumps(obj, ensure_ascii=False).encode(),
-            ContentType="application/json", CacheControl=cache,
-        )
-    log.info("uploaded %d objects to s3://%s/data/", len(files), cfg.s3_bucket)
-    if cfg.cloudfront_distribution_id:
-        boto3.client("cloudfront").create_invalidation(
-            DistributionId=cfg.cloudfront_distribution_id,
-            InvalidationBatch={"Paths": {"Quantity": 1, "Items": ["/data/*"]},
-                               "CallerReference": str(time.time())},
-        )

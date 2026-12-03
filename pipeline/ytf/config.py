@@ -25,10 +25,16 @@ class Config:
     web_searches_per_account: int = 5
     score_threshold: int = 80  # "hit the nail on the head" cut-off (0-100)
     concurrency: int = 4
-    # Output
+    # Incremental refresh (the pipeline runs every 30 minutes)
+    reselect_hours: int = 6  # how often the top-N list is re-ranked from the whole candidate pool
+    reply_refresh_minutes: int = 120  # how often an analysed post's replies are re-checked
+    reply_refresh_max_age_hours: int = 48  # stop re-checking replies on posts older than this
+    lock_stale_seconds: int = 3 * 3600  # a lock older than this is assumed abandoned
+    # Output: public site data, and private pipeline state
     out_dir: str = "out"
     s3_bucket: str | None = None
-    cloudfront_distribution_id: str | None = None
+    state_dir: str = ".ytf-state"
+    state_bucket: str | None = None
 
     @staticmethod
     def from_env() -> "Config":
@@ -45,7 +51,11 @@ class Config:
             web_searches_per_account=_int("YTF_WEB_SEARCHES_PER_ACCOUNT", 5),
             score_threshold=_int("YTF_SCORE_THRESHOLD", 80),
             concurrency=_int("YTF_CONCURRENCY", 4),
+            reselect_hours=_int("YTF_RESELECT_HOURS", 6),
+            reply_refresh_minutes=_int("YTF_REPLY_REFRESH_MINUTES", 120),
+            reply_refresh_max_age_hours=_int("YTF_REPLY_REFRESH_MAX_AGE_HOURS", 48),
             out_dir=os.environ.get("YTF_OUT_DIR", "out"),
             s3_bucket=os.environ.get("YTF_S3_BUCKET") or None,
-            cloudfront_distribution_id=os.environ.get("YTF_CLOUDFRONT_ID") or None,
+            state_dir=os.environ.get("YTF_STATE_DIR", ".ytf-state"),
+            state_bucket=os.environ.get("YTF_STATE_BUCKET") or None,
         )

@@ -2,7 +2,8 @@
 
 Endpoints used:
   GET /2/users/by                      - resolve handles, follower counts
-  GET /2/users/:id/tweets              - an account's original posts in the window
+  GET /2/users/:id/tweets              - an account's original posts (window, or since_id)
+  GET /2/tweets                        - refresh metrics of tracked posts
   GET /2/tweets/search/recent          - replies via conversation_id (last 7 days)
 """
 
@@ -63,29 +64,42 @@ class XClient:
         return out
 
     # ---- tweets ---------------------------------------------------------
-    def recent_tweets(self, user_id: str, since: datetime) -> list[Tweet]:
+    TWEET_FIELDS = "created_at,public_metrics,conversation_id,note_tweet"
+
+    @staticmethod
+    def _tweet(t: dict) -> Tweet:
+        m = t.get("public_metrics", {})
+        return Tweet(
+            id=t["id"], text=(t.get("note_tweet") or {}).get("text") or t.get("text", ""),
+            created_at=t.get("created_at", ""),
+            likes=m.get("like_count", 0), retweets=m.get("retweet_count", 0),
+            replies_count=m.get("reply_count", 0), quotes=m.get("quote_count", 0),
+            impressions=m.get("impression_count", 0),
+        )
+
+    def recent_tweets(self, user_id: str, since: datetime, since_id: str | None = None) -> list[Tweet]:
+        """Original posts (no reposts/replies). With since_id, only posts newer than it."""
         tweets: list[Tweet] = []
-        params = {
-            "start_time": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "max_results": 100,
-            "exclude": "retweets,replies",
-            "tweet.fields": "created_at,public_metrics,conversation_id,note_tweet",
-        }
+        params = {"max_results": 100, "exclude": "retweets,replies", "tweet.fields": self.TWEET_FIELDS}
+        if since_id:
+            params["since_id"] = since_id
+        else:
+            params["start_time"] = since.strftime("%Y-%m-%dT%H:%M:%SZ")
         while True:
             data = self._get(f"/users/{user_id}/tweets", params)
-            for t in data.get("data", []):
-                m = t.get("public_metrics", {})
-                text = (t.get("note_tweet") or {}).get("text") or t.get("text", "")
-                tweets.append(Tweet(
-                    id=t["id"], text=text, created_at=t.get("created_at", ""),
-                    likes=m.get("like_count", 0), retweets=m.get("retweet_count", 0),
-                    replies_count=m.get("reply_count", 0), quotes=m.get("quote_count", 0),
-                    impressions=m.get("impression_count", 0),
-                ))
+            tweets += [self._tweet(t) for t in data.get("data", [])]
             token = data.get("meta", {}).get("next_token")
             if not token or len(tweets) >= 300:
                 return tweets
             params["pagination_token"] = token
+
+    def tweets_by_ids(self, ids: list[str]) -> list[Tweet]:
+        """Fresh metrics for posts we already track (deleted posts are simply absent)."""
+        out: list[Tweet] = []
+        for i in range(0, len(ids), 100):
+            data = self._get("/tweets", {"ids": ",".join(ids[i:i + 100]), "tweet.fields": self.TWEET_FIELDS})
+            out += [self._tweet(t) for t in data.get("data", [])]
+        return out
 
     def replies(self, tweet_id: str, author_username: str, limit: int) -> list[Reply]:
         """Replies to a tweet, most-liked first. Recent search covers the last 7 days."""
@@ -117,6 +131,6 @@ def popularity(account: Account) -> float:
     return round(reach * 2 + activity * 1.5 + engagement, 3)
 
 
-def window_start(days: int) -> datetime:
+def window_start(days: int, now: datetime | None = None) -> datetime:
     # Stay a few minutes inside the 7-day recent-search limit.
-    return datetime.now(timezone.utc) - timedelta(days=days) + timedelta(minutes=5)
+    return (now or datetime.now(timezone.utc)) - timedelta(days=days) + timedelta(minutes=5)

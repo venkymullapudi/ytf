@@ -9,3 +9,4 @@ web/data/
 infra/terraform/.terraform/
 infra/terraform/*.tfstate*
 infra/terraform/terraform.tfvars
+.ytf-state/
