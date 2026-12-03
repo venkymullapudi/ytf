@@ -67,33 +67,74 @@ def test_second_run_30_min_later_only_does_new_work(tmp_path):
     assert senator["tweets_in_window"] == 4
 
 
-def test_new_replies_are_scored_after_refresh_interval(tmp_path):
-    c, x, an = setup(tmp_path, reply_refresh_minutes=120)
-    t_post = T0 - timedelta(hours=1)
-    post = x.post("demo_founder", "Big announcement tomorrow. You won't want to miss it.", t_post, n_replies=2)
+def test_new_comments_on_existing_posts_are_fetched_and_ranked(tmp_path):
+    c, x, an = setup(tmp_path, reply_refresh_minutes=30)
+    post = x.post("demo_founder", "Big announcement tomorrow. You won't want to miss it.",
+                  T0 - timedelta(hours=1), n_replies=2)
     run(c, demo=True, now=T0, x=x, analyzer=an)
     x.reply(post.id, "This is about the earnings call next week, obviously.", 50)
+    x.reply(post.id, "lol", 51)
 
-    run(c, demo=True, now=T0 + timedelta(minutes=30), x=x, analyzer=an)  # too soon to re-check
+    run(c, demo=True, now=T0 + timedelta(minutes=10), x=x, analyzer=an)  # too soon to re-check
     assert an.calls["score_replies"] == 0
 
-    run(c, demo=True, now=T0 + timedelta(minutes=150), x=x, analyzer=an)
-    assert an.calls["score_replies"] == 1
-    acc = state(tmp_path)["accounts"]["demo_founder"]
-    assert acc["tweets"][post.id]["replies"][f"{post.id}050"]["score"] == 91
+    index = run(c, demo=True, now=T0 + timedelta(minutes=40), x=x, analyzer=an)
+    assert an.calls["score_replies"] == 1  # only the post that got new comments
+    replies = state(tmp_path)["accounts"]["demo_founder"]["tweets"][post.id]["replies"]
+    assert len(replies) == 4 and all(r["score"] is not None for r in replies.values())
+    assert replies[f"{post.id}050"]["score"] == 91
+    top = [h for h in index["leaderboard"] if h["tweet_id"] == post.id]
+    assert [h["reply_id"] for h in top][0] == f"{post.id}050"
 
 
-def test_posts_older_than_7_days_are_deleted(tmp_path):
+def test_unchanged_reply_count_means_no_reply_fetch(tmp_path):
+    c, x, an = setup(tmp_path)
+    run(c, demo=True, now=T0, x=x, analyzer=an)
+    calls = []
+    orig = x.replies
+    x.replies = lambda *a, **k: calls.append(a) or orig(*a, **k)
+    run(c, demo=True, now=T0 + timedelta(minutes=30), x=x, analyzer=an)
+    assert calls == []
+
+
+def test_reply_backlog_is_scored_over_several_runs(tmp_path):
+    c, x, an = setup(tmp_path, max_replies_scored_per_run=3)
+    post = x.post("demo_founder", "Big announcement tomorrow. You won't want to miss it.",
+                  T0 - timedelta(hours=1), n_replies=7)
+
+    def pending():
+        return sum(r["score"] is None
+                   for r in state(tmp_path)["accounts"]["demo_founder"]["tweets"][post.id]["replies"].values())
+
+    run(c, demo=True, now=T0, x=x, analyzer=an)
+    assert pending() == 4
+    run(c, demo=True, now=T0 + timedelta(minutes=30), x=x, analyzer=an)
+    assert pending() == 1
+    run(c, demo=True, now=T0 + timedelta(minutes=60), x=x, analyzer=an)
+    assert pending() == 0
+
+
+def test_ranked_reply_likes_are_refreshed(tmp_path):
+    c, x, an = setup(tmp_path)
+    index = run(c, demo=True, now=T0, x=x, analyzer=an)
+    hit = index["leaderboard"][0]
+    reply = next(r for r in x.replies_by_tweet[hit["tweet_id"]] if r.id == hit["reply_id"])
+    reply.likes = 123_456
+    index = run(c, demo=True, now=T0 + timedelta(minutes=30), x=x, analyzer=an)
+    assert next(h for h in index["leaderboard"] if h["reply_id"] == reply.id)["reply_likes"] == 123_456
+
+
+def test_posts_older_than_48_hours_are_deleted(tmp_path):
     c, x, an = setup(tmp_path)
     run(c, demo=True, now=T0, x=x, analyzer=an)
     ids_before = all_tweet_ids(tmp_path)
     oldest = min(ids_before, key=int)
 
-    later = T0 + timedelta(days=4)
+    later = T0 + timedelta(hours=20)
     run(c, demo=True, now=later, x=x, analyzer=an)
     after = all_tweet_ids(tmp_path)
     assert oldest not in after and after < ids_before
-    cutoff = later - timedelta(days=7)
+    cutoff = later - timedelta(hours=48)
     for a in state(tmp_path)["accounts"].values():
         for r in a["tweets"].values():
             assert datetime.fromisoformat(r["created_at"]) >= cutoff
@@ -106,7 +147,7 @@ def test_accounts_that_go_quiet_are_dropped_and_files_deleted(tmp_path):
     c, x, an = setup(tmp_path)
     run(c, demo=True, now=T0, x=x, analyzer=an)
     assert (tmp_path / "site" / "accounts" / "demo_investor.json").exists()
-    later = T0 + timedelta(days=8)  # everything is now older than 7 days; one account posts again
+    later = T0 + timedelta(days=3)  # everything is now older than 48 hours; one account posts again
     x.post("demo_popstar", "Grateful for every one of you. Tour dates soon.", later - timedelta(hours=1))
     index = run(c, demo=True, now=later, x=x, analyzer=an)
     assert [a["username"] for a in index["accounts"]] == ["demo_popstar"]

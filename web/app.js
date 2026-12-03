@@ -59,7 +59,7 @@
   function renderHome(d) {
     document.getElementById("threshold").textContent = d.threshold;
     document.getElementById("meta").textContent =
-      `Last 7 days (${setMeta(d)}) · ${d.accounts.length} accounts · ${d.leaderboard.length} replies nailed it` +
+      `Last 48 hours (${setMeta(d)}) · ${d.accounts.length} accounts · ${d.leaderboard.length} replies nailed it` +
       (d.demo ? " · showing fictional demo data" : "");
 
     const list = document.getElementById("accounts");
@@ -118,7 +118,7 @@
       el("div", null,
         el("h1", null, a.name, " ", el("span", { class: "rankbig" }, `#${a.rank}`)),
         el("p", { class: "handle" }, link(`https://x.com/${a.username}`, `@${a.username}`),
-          ` · ${fmtNum(a.followers)} followers · ${a.tweets_in_window} posts in the last 7 days`),
+          ` · ${fmtNum(a.followers)} followers · ${a.tweets_in_window} posts in the last 48 hours`),
         d.summary ? el("p", { class: "summary" }, d.summary) : null,
         d.status === "pending" ? el("p", { class: "muted" }, "New posts are being analysed. Check back in a few minutes.") : null));
 
@@ -140,6 +140,7 @@
           t.news_links.length ? el("ul", { class: "sources" },
             t.news_links.map((n) => el("li", null, link(n.url, n.title)))) : null) : null,
         el("h3", null, `Replies that nailed it (${t.hits.length} of ${t.replies_scored} scored ≥ ${threshold})`),
+        t.replies_pending ? el("p", { class: "muted" }, `${t.replies_pending} newer replies are queued for scoring.`) : null,
         t.hits.length
           ? el("ol", { class: "replies" }, t.hits.map((r) =>
               el("li", null, scoreBadge(r.score),

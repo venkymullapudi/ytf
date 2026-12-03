@@ -2,7 +2,7 @@
 
 Layout (local out_dir, or s3://<site bucket>/data/):
   latest.json                     index: accounts ranked, global leaderboard of 80+ replies
-  accounts/<username>.json        full per-account detail (posts from the last 7 days only)
+  accounts/<username>.json        full per-account detail (posts from the last 48 hours only)
 
 No history is kept: every run overwrites these files, and accounts that leave the
 list have their file deleted.

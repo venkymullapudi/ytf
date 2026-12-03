@@ -75,7 +75,7 @@ resource "aws_s3_bucket_versioning" "site" {
   versioning_configuration { status = "Enabled" }
 }
 
-# Deleted or overwritten objects (e.g. posts older than 7 days) are kept as old versions;
+# Deleted or overwritten objects (e.g. posts older than 48 hours) are kept as old versions;
 # expire those after a day so removed data is actually gone.
 resource "aws_s3_bucket_lifecycle_configuration" "site" {
   bucket = aws_s3_bucket.site.id

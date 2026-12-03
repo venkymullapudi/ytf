@@ -32,9 +32,9 @@ INTENT_CATEGORIES = [
 RESEARCH_SYSTEM = """You are the research desk for YTF ("Why They Tweeted"), a site that explains \
 the intent behind posts by prominent X accounts.
 
-Given one account and its posts from the past week, search the web for the news, events, \
+Given one account and its posts from the last 48 hours, search the web for the news, events, \
 announcements, controversies, market moves or personal circumstances that plausibly prompted each \
-post. Prefer reputable, dated reporting from the same week. Then write a concise brief: for each post \
+post. Prefer reputable, dated reporting from the same days. Then write a concise brief: for each post \
 (by its id) list the relevant context with source titles and URLs, and say plainly when you found \
 nothing relevant.
 
@@ -143,7 +143,7 @@ class Analyzer:
             "role": "user",
             "content": (
                 f"Today is {today}.\nAccount: @{account.username} ({account.name}). "
-                f"Bio: {account.description}\n\nPosts from the past week:\n<posts>\n{posts}\n</posts>"
+                f"Bio: {account.description}\n\nPosts from the last 48 hours:\n<posts>\n{posts}\n</posts>"
             ),
         }]
         sources: dict[str, dict] = {}
@@ -177,7 +177,7 @@ class Analyzer:
     # ---- step 2 ---------------------------------------------------------
     def judge(self, account: Account, tweets: list[Tweet], research: Research,
               earlier: list[dict] | None = None) -> dict:
-        """earlier: intents of this week's posts analysed in previous runs (context for the summary)."""
+        """earlier: intents of this account's in-window posts analysed in previous runs (context for the summary)."""
         payload = [
             {
                 "tweet_id": t.id, "created_at": t.created_at, "text": t.text,
@@ -195,8 +195,9 @@ class Analyzer:
         if earlier:
             content += (
                 "\n\nFor context only (already analysed; do not return these), this account's other posts "
-                f"this week and their intents:\n<earlier>\n{json.dumps(earlier, ensure_ascii=False)}\n</earlier>\n"
-                "Write account_summary to cover the whole week."
+                "from the last 48 hours and their intents:\n"
+                f"<earlier>\n{json.dumps(earlier, ensure_ascii=False)}\n</earlier>\n"
+                "Write account_summary to cover the whole 48 hours."
             )
         with self.client.beta.messages.stream(
             model=self.model,

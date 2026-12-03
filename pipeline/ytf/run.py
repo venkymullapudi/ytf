@@ -1,13 +1,15 @@
 """YTF pipeline, built to run every 30 minutes.
 
 Each run is incremental. The pipeline keeps state between runs (a private store), and:
-  1. deletes every post older than the 7-day window (and its replies and analysis),
+  1. deletes every post older than the 48-hour window (and its replies and analysis),
   2. re-ranks the top-N accounts from the full candidate pool every few hours
      (otherwise only fetches posts newer than the last one seen),
   3. refreshes engagement numbers for the posts it tracks, and drops deleted posts,
-  4. runs the Claude analysis only for posts it has not analysed yet,
-  5. re-checks replies on recent posts every couple of hours and scores only new ones,
-  6. republishes the site JSON and deletes files for accounts that left the list.
+  4. pulls new replies (since the last one seen) on every post whose reply count rose,
+  5. runs the Claude intent analysis only for posts it has not analysed yet,
+  6. scores only replies that have not been scored yet (a capped batch per post per run),
+  7. refreshes likes on ranked replies, republishes the site JSON, and deletes files
+     for accounts that left the list.
 
     python -m ytf.run            # real run: X API + Claude
     python -m ytf.run --demo     # offline run on fictional fixture data, no API keys needed
@@ -30,7 +32,7 @@ from .x_client import XClient, popularity, window_start
 
 log = logging.getLogger("ytf")
 STATE_KEY = "state.json"
-STATE_VERSION = 2
+STATE_VERSION = 3
 TWEET_METRICS = ("likes", "retweets", "replies_count", "quotes", "impressions")
 
 
@@ -52,7 +54,8 @@ def _iso(d: datetime) -> str:
 def tweet_rec(t: Tweet) -> dict:
     rec = to_dict(t)
     rec.pop("replies")
-    rec.update({"analysis": None, "replies": {}, "replies_checked_at": None})
+    rec.update({"analysis": None, "replies": {}, "replies_checked_at": None,
+                "replies_since_id": None, "replies_count_at_check": 0})
     return rec
 
 
@@ -160,35 +163,73 @@ def refresh_metrics(state: dict, x) -> None:
 
 
 # ---------------------------------------------------------------- analysis
-def _merge_replies(rec: dict, replies: list[Reply]) -> list[Reply]:
-    """Store fetched replies; return the ones we have not seen (and so not scored) before."""
-    new = []
-    for r in replies:
-        old = rec["replies"].get(r.id)
-        if old:
-            old["likes"] = r.likes
-        else:
+def _chunks(items: list, n: int):
+    for i in range(0, len(items), n):
+        yield items[i:i + n]
+
+
+def _trim_replies(rec: dict, keep: int) -> None:
+    """Cap stored replies per post: keep scored ones first, then the most-liked."""
+    if len(rec["replies"]) <= keep:
+        return
+    ranked = sorted(rec["replies"].values(),
+                    key=lambda r: (r["score"] is not None, r["score"] or 0, r["likes"]), reverse=True)
+    rec["replies"] = {r["id"]: r for r in ranked[:keep]}
+
+
+def refresh_replies(rec: dict, username: str, cfg: Config, x, now: datetime) -> int:
+    """Pull replies newer than the last one seen. Only when the post's reply count went up
+    since the last check (or it was never checked). Returns how many new replies were stored."""
+    checked = _ts(rec.get("replies_checked_at"))
+    if checked:
+        if now - checked < timedelta(minutes=cfg.reply_refresh_minutes):
+            return 0
+        if rec["replies_count"] <= rec.get("replies_count_at_check", 0):
+            return 0
+    fresh = x.replies(rec["id"], username, rec.get("replies_since_id"), cfg.max_replies_fetch_per_check)
+    added = 0
+    for r in fresh:
+        if r.id not in rec["replies"]:
             rec["replies"][r.id] = {**to_dict(r), "score": None, "reason": ""}
-            new.append(r)
-    return new
+            added += 1
+        if not rec.get("replies_since_id") or int(r.id) > int(rec["replies_since_id"]):
+            rec["replies_since_id"] = r.id
+    rec["replies_checked_at"] = _iso(now)
+    rec["replies_count_at_check"] = rec["replies_count"]
+    _trim_replies(rec, cfg.max_replies_kept_per_tweet)
+    return added
+
+
+def unscored(rec: dict, limit: int) -> list[Reply]:
+    """The next batch of replies to score: unscored, most-liked first. The rest wait for the next run."""
+    todo = sorted((r for r in rec["replies"].values() if r["score"] is None), key=lambda r: r["likes"], reverse=True)
+    return [Reply(**{k: r[k] for k in ("id", "author_username", "text", "likes", "created_at")})
+            for r in todo[:limit]]
 
 
 def process_account(acc: dict, cfg: Config, x, analyzer, now: datetime) -> dict:
     account = Account(**{k: v for k, v in acc["account"].items() if k in Account.__dataclass_fields__})
-    stats = {"analysed": 0, "replies_scored": 0}
-    top = sorted(acc["tweets"].values(), key=engagement, reverse=True)[: cfg.max_tweets_per_account]
+    stats = {"analysed": 0, "replies_fetched": 0, "replies_scored": 0}
+    tracked = sorted(acc["tweets"].values(), key=engagement, reverse=True)
+    if cfg.max_tweets_per_account:
+        tracked = tracked[: cfg.max_tweets_per_account]
 
-    # New posts: research + full analysis.
-    new = [r for r in top if r["analysis"] is None]
+    # 1. New replies on every post in the window.
+    for rec in tracked:
+        try:
+            stats["replies_fetched"] += refresh_replies(rec, account.username, cfg, x, now)
+        except Exception as e:  # noqa: BLE001
+            log.warning("replies for %s failed: %s", rec["id"], e)
+
+    # 2. Posts not analysed yet: research + intent, scoring a first batch of replies.
+    new = [r for r in tracked if r["analysis"] is None]
     new_ids = {r["id"] for r in new}
-    if new:
-        for rec in new:
-            try:
-                _merge_replies(rec, x.replies(rec["id"], account.username, cfg.max_replies_per_tweet))
-            except Exception as e:  # noqa: BLE001
-                log.warning("replies for %s failed: %s", rec["id"], e)
-            rec["replies_checked_at"] = _iso(now)
-        tweets = [rec_tweet(r, with_replies=True) for r in new]
+    for batch in _chunks(new, 10):
+        tweets = []
+        for rec in batch:
+            t = rec_tweet(rec)
+            t.replies = unscored(rec, cfg.max_replies_scored_per_run)
+            tweets.append(t)
         earlier = [{"text": r["text"], "intent": r["analysis"].get("intent", "")}
                    for r in acc["tweets"].values() if r["analysis"] and r["analysis"].get("status") == "ok"]
         try:
@@ -196,52 +237,63 @@ def process_account(acc: dict, cfg: Config, x, analyzer, now: datetime) -> dict:
             verdict = analyzer.judge(account, tweets, research, earlier=earlier)
         except AnalysisRefused as e:
             log.warning("%s", e)
-            for rec in new:  # don't retry every 30 minutes
+            for rec in batch:  # don't retry every 30 minutes
                 rec["analysis"] = {"status": "declined", "analyzed_at": _iso(now)}
-        else:
-            by_id = {v["tweet_id"]: v for v in verdict.get("tweets", [])}
-            for rec in new:
-                v = by_id.get(rec["id"])
-                if not v:
-                    continue
-                rec["analysis"] = {"status": "ok", "analyzed_at": _iso(now),
-                                   **{k: v[k] for k in ("intent", "intent_category", "why_now",
-                                                        "confidence", "news_links")}}
-                for s in v.get("replies", []):
-                    if s["reply_id"] in rec["replies"]:
-                        rec["replies"][s["reply_id"]].update(score=s["score"], reason=s["reason"])
-                        stats["replies_scored"] += 1
-                stats["analysed"] += 1
-            if verdict.get("account_summary"):
-                acc["summary"] = verdict["account_summary"]
-            known = {s["url"] for s in acc["research_sources"]}
-            acc["research_sources"] = (acc["research_sources"]
-                                       + [s for s in research.sources if s["url"] not in known])[-60:]
+            continue
+        by_id = {v["tweet_id"]: v for v in verdict.get("tweets", [])}
+        for rec in batch:
+            v = by_id.get(rec["id"])
+            if not v:
+                continue
+            rec["analysis"] = {"status": "ok", "analyzed_at": _iso(now),
+                               **{k: v[k] for k in ("intent", "intent_category", "why_now",
+                                                    "confidence", "news_links")}}
+            for sc in v.get("replies", []):
+                if sc["reply_id"] in rec["replies"]:
+                    rec["replies"][sc["reply_id"]].update(score=sc["score"], reason=sc["reason"])
+                    stats["replies_scored"] += 1
+            stats["analysed"] += 1
+        if verdict.get("account_summary"):
+            acc["summary"] = verdict["account_summary"]
+        known = {src["url"] for src in acc["research_sources"]}
+        acc["research_sources"] = (acc["research_sources"]
+                                   + [src for src in research.sources if src["url"] not in known])[-60:]
 
-    # Already-analysed recent posts: score replies that arrived since the last check.
-    for rec in top:
+    # 3. Analysed posts: score replies that are still unscored, against the established intent.
+    for rec in tracked:
         a = rec["analysis"]
         if not a or a.get("status") != "ok" or rec["id"] in new_ids:
             continue
-        checked = _ts(rec["replies_checked_at"])
-        if checked and now - checked < timedelta(minutes=cfg.reply_refresh_minutes):
+        batch = unscored(rec, cfg.max_replies_scored_per_run)
+        if not batch:
             continue
-        if now - (_ts(rec["created_at"]) or now) > timedelta(hours=cfg.reply_refresh_max_age_hours):
-            continue
+        t = rec_tweet(rec)
+        t.replies = batch
         try:
-            fresh = _merge_replies(rec, x.replies(rec["id"], account.username, cfg.max_replies_per_tweet))
-            rec["replies_checked_at"] = _iso(now)
-            if fresh:
-                t = rec_tweet(rec)
-                t.replies = fresh
-                for s in analyzer.score_replies(account, t, a):
-                    rec["replies"][s["reply_id"]].update(score=s["score"], reason=s["reason"])
-                    stats["replies_scored"] += 1
+            for sc in analyzer.score_replies(account, t, a):
+                rec["replies"][sc["reply_id"]].update(score=sc["score"], reason=sc["reason"])
+                stats["replies_scored"] += 1
         except AnalysisRefused as e:
             log.warning("%s", e)
+            for r in batch:  # mark so the same replies are not retried forever
+                rec["replies"][r.id].update(score=0, reason="Not scored (declined).")
         except Exception as e:  # noqa: BLE001
-            log.warning("reply refresh for %s failed: %s", rec["id"], e)
+            log.warning("reply scoring for %s failed: %s", rec["id"], e)
     return stats
+
+
+def refresh_hit_likes(state: dict, x, threshold: int) -> None:
+    """Fresh like counts for the replies that are ranked (score >= threshold); drop deleted ones."""
+    where = {rid: rec for acc in state["accounts"].values() for rec in acc["tweets"].values()
+             for rid, r in rec["replies"].items() if (r["score"] or 0) >= threshold}
+    if not where:
+        return
+    fresh = {t.id: t for t in x.tweets_by_ids(list(where))}
+    for rid, rec in where.items():
+        if rid in fresh:
+            rec["replies"][rid]["likes"] = fresh[rid].likes
+        else:
+            del rec["replies"][rid]
 
 
 # ---------------------------------------------------------------- output
@@ -261,6 +313,7 @@ def account_record(acc: dict, threshold: int) -> dict:
             **{k: a[k] for k in ("intent", "intent_category", "why_now", "confidence", "news_links")},
             "analyzed_at": a["analyzed_at"],
             "replies_scored": sum(1 for r in replies if r["score"] is not None),
+            "replies_pending": sum(1 for r in replies if r["score"] is None),
             "hits": hits,
             "other_replies": [r for r in replies if r["score"] is not None and r["score"] < threshold][:10],
         })
@@ -283,7 +336,7 @@ def stores(cfg: Config):
 
 def run(cfg: Config, demo: bool = False, now: datetime | None = None, x=None, analyzer=None) -> dict | None:
     now = now or datetime.now(timezone.utc)
-    since = window_start(cfg.window_days, now)
+    since = window_start(cfg.window_hours, now)
     state_store, site_store = stores(cfg)
     if demo:
         from .demo import DEMO_HANDLES, DemoAnalyzer, FakeXClient
@@ -301,14 +354,14 @@ def run(cfg: Config, demo: bool = False, now: datetime | None = None, x=None, an
         if not state or state.get("version") != STATE_VERSION:
             state = empty_state()
         removed = prune(state, since)
-        log.info("deleted %d posts older than %d days", removed, cfg.window_days)
+        log.info("deleted %d posts older than %d hours", removed, cfg.window_hours)
 
         refresh_accounts(state, x, cfg, since, now, candidates)
         refresh_metrics(state, x)
         # Save fetched data before the (slow) analysis so a crash loses little.
         state_store.write_json(STATE_KEY, state)
 
-        totals = {"analysed": 0, "replies_scored": 0}
+        totals = {"analysed": 0, "replies_fetched": 0, "replies_scored": 0}
         accs = list(state["accounts"].values())
         with cf.ThreadPoolExecutor(max_workers=cfg.concurrency) as pool:
             futs = {pool.submit(process_account, acc, cfg, x, analyzer, now): acc for acc in accs}
@@ -318,7 +371,12 @@ def run(cfg: Config, demo: bool = False, now: datetime | None = None, x=None, an
                         totals[k] += v
                 except Exception:
                     log.exception("account @%s failed", futs[f]["account"]["username"])
-        log.info("analysed %d new posts, scored %d new replies", totals["analysed"], totals["replies_scored"])
+        log.info("analysed %d new posts; fetched %d and scored %d replies",
+                 totals["analysed"], totals["replies_fetched"], totals["replies_scored"])
+        try:
+            refresh_hit_likes(state, x, cfg.score_threshold)
+        except Exception as e:  # noqa: BLE001
+            log.warning("refreshing likes on ranked replies failed: %s", e)
         state_store.write_json(STATE_KEY, state)
 
         records = sorted((account_record(a, cfg.score_threshold) for a in accs),

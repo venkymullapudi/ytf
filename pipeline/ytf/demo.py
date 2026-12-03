@@ -60,7 +60,7 @@ class FakeXClient:
         self.replies_by_tweet: dict[str, list[Reply]] = {}
         for i, a in enumerate(self.accounts.values()):
             for ti, (text, _) in enumerate(_POSTS[: 2 + i % 3]):
-                self.post(a.username, text, now - timedelta(days=ti + 1, hours=i))
+                self.post(a.username, text, now - timedelta(hours=4 + ti * 10 + i))
 
     def post(self, username: str, text: str, created: datetime, n_replies: int = len(_REPLIES)) -> Tweet:
         a = self.accounts[username]
@@ -74,8 +74,13 @@ class FakeXClient:
         return t
 
     def reply(self, tid: str, text: str, n: int) -> Reply:
+        """Add a reply; bumps the post's reply count like X does."""
         r = Reply(id=f"{tid}{n:03d}", author_username=f"reader_{n}", text=text, likes=_h(tid + str(n)) % 500)
         self.replies_by_tweet[tid].append(r)
+        for ts in self.tweets.values():
+            for t in ts:
+                if t.id == tid:
+                    t.replies_count = len(self.replies_by_tweet[tid])
         return r
 
     # --- same interface as XClient ---
@@ -88,10 +93,14 @@ class FakeXClient:
 
     def tweets_by_ids(self, ids):
         want = set(ids)
-        return [t for ts in self.tweets.values() for t in ts if t.id in want]
+        posts = [t for ts in self.tweets.values() for t in ts if t.id in want]
+        replies = [Tweet(id=r.id, text=r.text, created_at=r.created_at, likes=r.likes)
+                   for rs in self.replies_by_tweet.values() for r in rs if r.id in want]
+        return posts + replies
 
-    def replies(self, tweet_id, author_username, limit):
-        return sorted(self.replies_by_tweet.get(tweet_id, []), key=lambda r: r.likes, reverse=True)[:limit]
+    def replies(self, tweet_id, author_username, since_id=None, max_fetch=500):
+        rs = [r for r in self.replies_by_tweet.get(tweet_id, []) if not since_id or int(r.id) > int(since_id)]
+        return sorted(rs, key=lambda r: int(r.id), reverse=True)[:max_fetch]
 
 
 class DemoAnalyzer:
@@ -114,7 +123,8 @@ class DemoAnalyzer:
     def judge(self, account, tweets, research, earlier=None) -> dict:
         self.calls["judge"] += 1
         return {
-            "account_summary": f"{account.name} spent the week on announcements and replies to critics (demo data).",
+            "account_summary": f"{account.name} spent the last two days on announcements and replies "
+                               "to critics (demo data).",
             "tweets": [
                 {
                     "tweet_id": t.id,

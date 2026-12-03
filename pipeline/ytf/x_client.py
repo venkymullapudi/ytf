@@ -3,8 +3,8 @@
 Endpoints used:
   GET /2/users/by                      - resolve handles, follower counts
   GET /2/users/:id/tweets              - an account's original posts (window, or since_id)
-  GET /2/tweets                        - refresh metrics of tracked posts
-  GET /2/tweets/search/recent          - replies via conversation_id (last 7 days)
+  GET /2/tweets                        - refresh metrics of tracked posts and ranked replies
+  GET /2/tweets/search/recent          - replies via conversation_id (since_id = only new ones)
 """
 
 from __future__ import annotations
@@ -101,26 +101,37 @@ class XClient:
             out += [self._tweet(t) for t in data.get("data", [])]
         return out
 
-    def replies(self, tweet_id: str, author_username: str, limit: int) -> list[Reply]:
-        """Replies to a tweet, most-liked first. Recent search covers the last 7 days."""
-        data = self._get("/tweets/search/recent", {
+    def replies(self, tweet_id: str, author_username: str, since_id: str | None = None,
+                max_fetch: int = 500) -> list[Reply]:
+        """Replies to a post, newest first. With since_id, only replies newer than it.
+
+        Recent search covers the last 7 days, which is more than the 48-hour window."""
+        params = {
             "query": f"conversation_id:{tweet_id} is:reply -from:{author_username}",
             "max_results": 100,
-            "tweet.fields": "author_id,public_metrics,created_at,in_reply_to_user_id",
+            "tweet.fields": "author_id,public_metrics,created_at",
             "expansions": "author_id",
             "user.fields": "username",
-        })
-        users = {u["id"]: u["username"] for u in data.get("includes", {}).get("users", [])}
-        out = [
-            Reply(
-                id=t["id"], author_username=users.get(t.get("author_id", ""), "unknown"),
-                text=t.get("text", ""), likes=t.get("public_metrics", {}).get("like_count", 0),
-                created_at=t.get("created_at", ""),
-            )
-            for t in data.get("data", [])
-        ]
-        out.sort(key=lambda r: r.likes, reverse=True)
-        return out[:limit]
+        }
+        if since_id:
+            params["since_id"] = since_id
+        out: list[Reply] = []
+        while len(out) < max_fetch:
+            data = self._get("/tweets/search/recent", params)
+            users = {u["id"]: u["username"] for u in data.get("includes", {}).get("users", [])}
+            out += [
+                Reply(
+                    id=t["id"], author_username=users.get(t.get("author_id", ""), "unknown"),
+                    text=t.get("text", ""), likes=t.get("public_metrics", {}).get("like_count", 0),
+                    created_at=t.get("created_at", ""),
+                )
+                for t in data.get("data", [])
+            ]
+            token = data.get("meta", {}).get("next_token")
+            if not token:
+                break
+            params["next_token"] = token
+        return out[:max_fetch]
 
 
 def popularity(account: Account) -> float:
@@ -131,6 +142,5 @@ def popularity(account: Account) -> float:
     return round(reach * 2 + activity * 1.5 + engagement, 3)
 
 
-def window_start(days: int, now: datetime | None = None) -> datetime:
-    # Stay a few minutes inside the 7-day recent-search limit.
-    return (now or datetime.now(timezone.utc)) - timedelta(days=days) + timedelta(minutes=5)
+def window_start(hours: int, now: datetime | None = None) -> datetime:
+    return (now or datetime.now(timezone.utc)) - timedelta(hours=hours)

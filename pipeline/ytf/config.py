@@ -18,17 +18,18 @@ class Config:
     model: str
     # Selection
     top_n: int = 100
-    window_days: int = 7
+    window_hours: int = 48  # only posts from the last 48 hours are kept, analysed and shown
     # Cost guards
-    max_tweets_per_account: int = 5  # most-engaged original posts analysed per account
-    max_replies_per_tweet: int = 40  # most-liked replies sent to the model for scoring
+    max_tweets_per_account: int = 0  # 0 = analyse every post in the window
+    max_replies_fetch_per_check: int = 500  # new replies pulled per post per run (paged, newest first)
+    max_replies_scored_per_run: int = 50  # new replies sent to the model per post per run (most-liked first)
+    max_replies_kept_per_tweet: int = 1000  # stored replies per post; least-liked unscored ones dropped first
     web_searches_per_account: int = 5
     score_threshold: int = 80  # "hit the nail on the head" cut-off (0-100)
     concurrency: int = 4
     # Incremental refresh (the pipeline runs every 30 minutes)
     reselect_hours: int = 6  # how often the top-N list is re-ranked from the whole candidate pool
-    reply_refresh_minutes: int = 120  # how often an analysed post's replies are re-checked
-    reply_refresh_max_age_hours: int = 48  # stop re-checking replies on posts older than this
+    reply_refresh_minutes: int = 30  # min gap between reply checks on one post (checked only if its reply count rose)
     lock_stale_seconds: int = 3 * 3600  # a lock older than this is assumed abandoned
     # Output: public site data, and private pipeline state
     out_dir: str = "out"
@@ -45,15 +46,16 @@ class Config:
             x_bearer_token=os.environ.get("X_BEARER_TOKEN", ""),
             model=model,
             top_n=_int("YTF_TOP_N", 100),
-            window_days=_int("YTF_WINDOW_DAYS", 7),
-            max_tweets_per_account=_int("YTF_MAX_TWEETS_PER_ACCOUNT", 5),
-            max_replies_per_tweet=_int("YTF_MAX_REPLIES_PER_TWEET", 40),
+            window_hours=_int("YTF_WINDOW_HOURS", 48),
+            max_tweets_per_account=_int("YTF_MAX_TWEETS_PER_ACCOUNT", 0),
+            max_replies_fetch_per_check=_int("YTF_MAX_REPLIES_FETCH_PER_CHECK", 500),
+            max_replies_scored_per_run=_int("YTF_MAX_REPLIES_SCORED_PER_RUN", 50),
+            max_replies_kept_per_tweet=_int("YTF_MAX_REPLIES_KEPT_PER_TWEET", 1000),
             web_searches_per_account=_int("YTF_WEB_SEARCHES_PER_ACCOUNT", 5),
             score_threshold=_int("YTF_SCORE_THRESHOLD", 80),
             concurrency=_int("YTF_CONCURRENCY", 4),
             reselect_hours=_int("YTF_RESELECT_HOURS", 6),
-            reply_refresh_minutes=_int("YTF_REPLY_REFRESH_MINUTES", 120),
-            reply_refresh_max_age_hours=_int("YTF_REPLY_REFRESH_MAX_AGE_HOURS", 48),
+            reply_refresh_minutes=_int("YTF_REPLY_REFRESH_MINUTES", 30),
             out_dir=os.environ.get("YTF_OUT_DIR", "out"),
             s3_bucket=os.environ.get("YTF_S3_BUCKET") or None,
             state_dir=os.environ.get("YTF_STATE_DIR", ".ytf-state"),
