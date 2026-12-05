@@ -233,3 +233,38 @@ def test_sanitize_drops_invented_ids_and_links():
     assert item["confidence"] == 100
     assert [link["url"] for link in item["news_links"]] == ["https://real.example/a"]
     assert [(r["reply_id"], r["score"]) for r in item["replies"]] == [("r1", 100)]
+
+
+def test_config_file_is_loaded_and_env_overrides(tmp_path, monkeypatch):
+    from ytf.config import Config
+
+    cfg_file = tmp_path / "ytf.yaml"
+    cfg_file.write_text(
+        "model: some-model\n"
+        "refresh: {every_minutes: 15, window_hours: 24, reply_check_minutes: 20}\n"
+        "top_n: 5\n"
+        "accounts:\n  group_a: [alice, '@Bob']\n  group_b: [ALICE, carol]\n"
+    )
+    for k in ("YTF_MODEL", "YTF_TOP_N", "YTF_ACCOUNTS", "YTF_WINDOW_HOURS"):
+        monkeypatch.delenv(k, raising=False)
+    cfg = Config.from_env(cfg_file)
+    assert cfg.model == "some-model" and cfg.top_n == 5
+    assert (cfg.refresh_minutes, cfg.window_hours, cfg.reply_refresh_minutes) == (15, 24, 20)
+    assert cfg.accounts == ["alice", "Bob", "carol"]
+    assert cfg.dossier_days == 90  # default when not in the file
+
+    monkeypatch.setenv("YTF_TOP_N", "3")
+    monkeypatch.setenv("YTF_ACCOUNTS", "dave,erin")
+    cfg = Config.from_env(cfg_file)
+    assert cfg.top_n == 3 and cfg.accounts == ["dave", "erin"]
+
+
+def test_repo_config_file_is_valid(monkeypatch):
+    from ytf.config import Config, config_path
+
+    monkeypatch.setenv("YTF_MODEL", "test")
+    for k in ("YTF_TOP_N", "YTF_ACCOUNTS", "YTF_REFRESH_MINUTES"):
+        monkeypatch.delenv(k, raising=False)
+    cfg = Config.from_env(config_path())
+    assert len(cfg.accounts) > cfg.top_n
+    assert cfg.refresh_minutes >= 5

@@ -1,5 +1,6 @@
 name: Deploy
-# Builds the pipeline image, pushes it to ECR, and publishes the static site to S3/CloudFront.
+# Builds the pipeline and web server images, pushes them to ECR, and rolls the web service.
+# The pipeline picks up its new image on its next scheduled run.
 # Needs the repository variables printed by `terraform output github_variables`.
 on:
   push:
@@ -23,13 +24,15 @@ jobs:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
       - uses: aws-actions/amazon-ecr-login@v2
-      - name: Build and push pipeline image
-        working-directory: pipeline
+      - name: Build and push pipeline image (includes config/ytf.yaml)
         run: |
-          docker build -t "${{ vars.ECR_REPOSITORY }}:${{ github.sha }}" -t "${{ vars.ECR_REPOSITORY }}:latest" .
-          docker push --all-tags "${{ vars.ECR_REPOSITORY }}"
-      - name: Publish site
+          docker build -f pipeline/Dockerfile -t "${{ vars.ECR_PIPELINE }}:${{ github.sha }}" -t "${{ vars.ECR_PIPELINE }}:latest" .
+          docker push --all-tags "${{ vars.ECR_PIPELINE }}"
+      - name: Build and push web server image
         run: |
-          aws s3 sync web/ "s3://${{ vars.SITE_BUCKET }}/" --delete --exclude "data/*" \
-            --cache-control "public, max-age=300"
-          aws cloudfront create-invalidation --distribution-id "${{ vars.CLOUDFRONT_ID }}" --paths "/*"
+          docker build -f server/Dockerfile -t "${{ vars.ECR_WEB }}:${{ github.sha }}" -t "${{ vars.ECR_WEB }}:latest" .
+          docker push --all-tags "${{ vars.ECR_WEB }}"
+      - name: Roll the web service onto the new image
+        run: |
+          aws ecs update-service --cluster "${{ vars.ECS_CLUSTER }}" --service "${{ vars.ECS_WEB_SERVICE }}" \
+            --force-new-deployment --query 'service.serviceName' --output text

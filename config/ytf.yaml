@@ -1,0 +1,170 @@
+# YTF settings: the one file to edit.
+#
+# Who:  the X accounts to consider (only individuals are kept; see `accounts` below).
+# When: how often everything refreshes.
+#
+# Used by:
+#   - the pipeline (baked into its image: push to main to redeploy after editing)
+#   - Terraform, for the AWS schedule (`refresh.every_minutes`): run `terraform apply` after changing it
+# Any value can still be overridden for one run with an environment variable (YTF_<NAME>, e.g. YTF_TOP_N=10).
+
+# Claude model id the pipeline calls (required for a real run).
+model: ""
+
+# ------------------------------------------------------------------ refresh timings
+refresh:
+  every_minutes: 30            # how often the pipeline runs on AWS
+  window_hours: 48             # posts older than this are deleted
+  reply_check_minutes: 30      # min gap between new-reply checks on one post
+  rerank_hours: 6              # how often the top list is re-ranked from the accounts below
+  dossier_days: 90             # how far back each person's news dossier goes
+  dossier_update_hours: 24     # add the newest news this often
+  dossier_rebuild_days: 14     # rebuild the dossier from scratch this often
+
+# ------------------------------------------------------------------ selection and scoring
+top_n: 100                     # accounts tracked (the most popular + active of the list below)
+score_threshold: 80            # replies scoring at least this "nailed it"
+
+# ------------------------------------------------------------------ cost limits
+limits:
+  max_tweets_per_account: 0          # 0 = every post in the window
+  max_replies_fetch_per_check: 500   # new replies pulled per post per check
+  max_replies_scored_per_run: 50     # new replies scored per post per run (rest wait)
+  max_replies_kept_per_tweet: 1000   # stored replies per post
+  web_searches_per_post_batch: 5     # web searches when researching why a post was made
+  dossier_searches: 10               # web searches for a full dossier build (updates use a third)
+  concurrency: 4                     # accounts processed in parallel
+
+# ------------------------------------------------------------------ X accounts
+# Handles without the @. Individuals only: brands, outlets, office accounts and teams are
+# filtered out anyway (X's business/government labels, then a one-off Claude check per account).
+# Keep the list longer than top_n so quiet accounts can drop out. Unknown handles are skipped.
+accounts:
+  tech_and_business:
+    - elonmusk
+    - BillGates
+    - sundarpichai
+    - satyanadella
+    - tim_cook
+    - JeffBezos
+    - sama
+    - naval
+    - pmarca
+    - paulg
+    - levelsio
+    - karpathy
+    - ylecun
+    - AndrewYNg
+    - lexfridman
+    - balajis
+    - chamath
+    - DavidSacks
+    - jason
+    - garrytan
+    - VitalikButerin
+    - cz_binance
+    - saylor
+    - brian_armstrong
+    - MKBHD
+    - mcuban
+    - jack
+    - reidhoffman
+    - ID_AA_Carmack
+    - tobi
+    - patrickc
+    - AravSrinivas
+    - BrianChesky
+    - Benioff
+    - alexisohanian
+    - ericschmidt
+    - tferriss
+    - KimDotcom
+  politics:
+    - realDonaldTrump
+    - JDVance
+    - BarackObama
+    - JoeBiden
+    - KamalaHarris
+    - HillaryClinton
+    - AOC
+    - BernieSanders
+    - ewarren
+    - SenSchumer
+    - marcorubio
+    - tedcruz
+    - RepMTG
+    - GavinNewsom
+    - RonDeSantis
+    - VivekGRamaswamy
+    - RobertKennedyJr
+    - TulsiGabbard
+    - DonaldJTrumpJr
+    - nikkihaley
+    - PeteButtigieg
+    - narendramodi
+    - RahulGandhi
+    - ShashiTharoor
+    - Keir_Starmer
+    - EmmanuelMacron
+    - ZelenskyyUa
+    - JustinTrudeau
+    - netanyahu
+    - vonderleyen
+    - JMilei
+    - NayibBukele
+    - RishiSunak
+    - Nigel_Farage
+  media_and_commentary:
+    - TuckerCarlson
+    - joerogan
+    - benshapiro
+    - billmaher
+    - piersmorgan
+    - MeghanMcCain
+    - jordanbpeterson
+    - SamHarrisOrg
+    - RealCandaceO
+    - mtaibbi
+    - ggreenwald
+    - bariweiss
+    - MarioNawfal
+    - FabrizioRomano
+  entertainment_and_sport:
+    - MrBeast
+    - KimKardashian
+    - Cristiano
+    - neymarjr
+    - KingJames
+    - StephenCurry30
+    - rihanna
+    - katyperry
+    - taylorswift13
+    - justinbieber
+    - ladygaga
+    - ArianaGrande
+    - Oprah
+    - MichelleObama
+    - Jimmyfallon
+    - TheRock
+    - ConanOBrien
+    - SnoopDogg
+    - kanyewest
+    - drake
+    - imVkohli
+    - sachin_rt
+    - iamsrk
+    - SrBachchan
+    - JKRowling
+    - stephenking
+  science_finance_misc:
+    - neiltyson
+    - Snowden
+    - CathieDWood
+    - RayDalio
+    - billackman
+    - APompliano
+    - Grimezsz
+    - hubermanlab
+    - PeterAttiaMD
+    - nntaleb
+    - GretaThunberg

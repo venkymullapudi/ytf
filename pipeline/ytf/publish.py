@@ -1,6 +1,6 @@
 """Write the JSON the site reads, and delete files that should no longer exist.
 
-Layout (local out_dir, or s3://<site bucket>/data/):
+Layout (local out_dir, or s3://<results bucket>/data/):
   latest.json                     index: accounts ranked, global leaderboard of 80+ replies
   accounts/<username>.json        full per-account detail (posts from the last 48 hours only)
 
@@ -15,7 +15,7 @@ from collections import Counter
 
 log = logging.getLogger(__name__)
 
-# The pipeline runs every 30 minutes; let CloudFront and browsers cache for a minute.
+# The pipeline refreshes on a schedule (config/ytf.yaml); results may be cached for a minute.
 CACHE = "public, max-age=60"
 
 

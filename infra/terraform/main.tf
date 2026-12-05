@@ -15,16 +15,41 @@ provider "aws" {
   default_tags { tags = { Project = "ytf" } }
 }
 
-# CloudFront certificates must live in us-east-1.
-provider "aws" {
-  alias  = "use1"
-  region = "us-east-1"
-  default_tags { tags = { Project = "ytf" } }
-}
-
 data "aws_caller_identity" "me" {}
 
 locals {
-  name    = "ytf"
-  aliases = [var.domain, "www.${var.domain}"]
+  name = "ytf"
+
+  # The one settings file (refresh timings, X accounts) shared with the pipeline.
+  settings        = yamldecode(file("${path.module}/../../config/ytf.yaml"))
+  refresh_minutes = tonumber(local.settings.refresh.every_minutes)
+  schedule        = local.refresh_minutes == 1 ? "rate(1 minute)" : "rate(${local.refresh_minutes} minutes)"
+
+  use_domain = var.domain != ""
+}
+
+# ---- Networking: the account's default VPC and its public subnets ----
+data "aws_vpc" "default" {
+  default = true
+}
+
+data "aws_subnets" "default" {
+  filter {
+    name   = "vpc-id"
+    values = [data.aws_vpc.default.id]
+  }
+}
+
+resource "aws_ecs_cluster" "this" {
+  name = local.name
+}
+
+data "aws_iam_policy_document" "ecs_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["ecs-tasks.amazonaws.com"]
+    }
+  }
 }

@@ -51,11 +51,9 @@ resource "aws_iam_role_policy" "github_deploy" {
         Effect = "Allow",
         Action = ["ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
         "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"],
-        Resource = aws_ecr_repository.pipeline.arn
+        Resource = [aws_ecr_repository.pipeline.arn, aws_ecr_repository.web.arn]
       },
-      { Effect = "Allow", Action = ["s3:ListBucket"], Resource = aws_s3_bucket.site.arn },
-      { Effect = "Allow", Action = ["s3:PutObject", "s3:DeleteObject"], Resource = "${aws_s3_bucket.site.arn}/*" },
-      { Effect = "Allow", Action = ["cloudfront:CreateInvalidation"], Resource = aws_cloudfront_distribution.site.arn },
+      { Effect = "Allow", Action = ["ecs:UpdateService", "ecs:DescribeServices"], Resource = aws_ecs_service.web.id },
       { Effect = "Allow", Action = ["ecs:RunTask"], Resource = "${aws_ecs_task_definition.pipeline.arn_without_revision}:*" },
       { Effect = "Allow", Action = ["iam:PassRole"], Resource = [aws_iam_role.exec.arn, aws_iam_role.task.arn] },
     ]

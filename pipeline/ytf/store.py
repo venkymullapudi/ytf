@@ -2,7 +2,7 @@
 
 Two stores are used:
   - the *state* store (private): the pipeline's memory between runs
-  - the *site* store (public, served by CloudFront): what the website reads
+  - the *results* store (private bucket, read by the web server): what the website shows
 """
 
 from __future__ import annotations

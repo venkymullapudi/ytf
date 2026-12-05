@@ -25,7 +25,6 @@ import concurrent.futures as cf
 import logging
 from datetime import datetime, timedelta, timezone
 
-from . import accounts as account_pool
 from .analyze import ANALYSIS_FIELDS, AnalysisRefused, Analyzer, Research
 from .config import Config
 from .models import Account, Reply, Tweet, to_dict
@@ -395,7 +394,9 @@ def run(cfg: Config, demo: bool = False, now: datetime | None = None, x=None, an
     else:
         x = x or XClient(cfg.x_bearer_token)
         analyzer = analyzer or Analyzer(cfg.model, cfg.web_searches_per_account, cfg.dossier_searches)
-        candidates = account_pool.candidates()
+        candidates = cfg.accounts
+        if not candidates:
+            raise SystemExit("No accounts listed in config/ytf.yaml.")
 
     if not state_store.try_lock(cfg.lock_stale_seconds):
         log.info("another run is in progress; skipping this one")

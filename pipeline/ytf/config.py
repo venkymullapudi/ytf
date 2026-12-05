@@ -1,21 +1,61 @@
-"""Runtime configuration, all from environment variables."""
+"""Runtime configuration.
+
+Everything lives in one file, `config/ytf.yaml` (refresh timings, limits and the X accounts).
+Its path can be changed with YTF_CONFIG. Environment variables override single values
+(e.g. YTF_TOP_N=10), and carry the things that never go in a file: secrets and bucket names.
+"""
 
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+# Repo checkout: <repo>/config/ytf.yaml. Docker image: /app/config/ytf.yaml.
+_DEFAULT_PATHS = [
+    Path(__file__).resolve().parents[2] / "config" / "ytf.yaml",
+    Path(__file__).resolve().parents[1] / "config" / "ytf.yaml",
+]
 
 
-def _int(name: str, default: int) -> int:
-    return int(os.environ.get(name, default))
+def config_path() -> Path:
+    if os.environ.get("YTF_CONFIG"):
+        return Path(os.environ["YTF_CONFIG"])
+    for p in _DEFAULT_PATHS:
+        if p.exists():
+            return p
+    raise SystemExit("config/ytf.yaml not found; set YTF_CONFIG to its path.")
+
+
+def load_file(path: Path | None = None) -> dict:
+    with open(path or config_path(), encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def handles(raw) -> list[str]:
+    """Accounts may be a plain list or grouped lists; return deduplicated handles (case-insensitive), in order."""
+    if isinstance(raw, dict):
+        raw = [h for group in raw.values() for h in (group or [])]
+    seen: set[str] = set()
+    out: list[str] = []
+    for h in raw or []:
+        h = str(h).strip().lstrip("@")
+        if h and h.lower() not in seen:
+            seen.add(h.lower())
+            out.append(h)
+    return out
 
 
 @dataclass(frozen=True)
 class Config:
     # Credentials (injected from AWS Secrets Manager in production)
     x_bearer_token: str
-    # Claude model id, e.g. set YTF_MODEL in the task definition / .env
+    # Claude model id
     model: str
+    # Candidate X accounts (individuals only are kept)
+    accounts: list[str] = field(default_factory=list)
     # Selection
     top_n: int = 100
     window_hours: int = 48  # only posts from the last 48 hours are kept, analysed and shown
@@ -27,44 +67,59 @@ class Config:
     web_searches_per_account: int = 5
     # 3-month news dossier per person (the background each post is correlated with)
     dossier_days: int = 90
-    dossier_update_hours: int = 24  # add the latest news this often
-    dossier_rebuild_days: int = 14  # rebuild from scratch this often (keeps it from drifting)
-    dossier_searches: int = 10  # web searches for a full build (updates use a third)
+    dossier_update_hours: int = 24
+    dossier_rebuild_days: int = 14
+    dossier_searches: int = 10
     score_threshold: int = 80  # "hit the nail on the head" cut-off (0-100)
     concurrency: int = 4
-    # Incremental refresh (the pipeline runs every 30 minutes)
-    reselect_hours: int = 6  # how often the top-N list is re-ranked from the whole candidate pool
-    reply_refresh_minutes: int = 30  # min gap between reply checks on one post (checked only if its reply count rose)
+    # Incremental refresh
+    refresh_minutes: int = 30  # how often the pipeline is scheduled (informational for the pipeline)
+    reselect_hours: int = 6
+    reply_refresh_minutes: int = 30
     lock_stale_seconds: int = 3 * 3600  # a lock older than this is assumed abandoned
-    # Output: public site data, and private pipeline state
+    # Output: results the web server reads, and private pipeline state
     out_dir: str = "out"
     s3_bucket: str | None = None
     state_dir: str = ".ytf-state"
     state_bucket: str | None = None
 
     @staticmethod
-    def from_env() -> "Config":
-        model = os.environ.get("YTF_MODEL", "")
+    def from_env(path: Path | None = None) -> "Config":
+        f = load_file(path)
+        r, lim = f.get("refresh") or {}, f.get("limits") or {}
+
+        def val(env: str, default):
+            v = os.environ.get(env)
+            return int(v) if (v not in (None, "") and isinstance(default, int)) else (v or default)
+
+        model = os.environ.get("YTF_MODEL") or f.get("model") or ""
         if not model:
-            raise SystemExit("YTF_MODEL is not set (the Claude model id to use).")
+            raise SystemExit("No Claude model id: set `model` in config/ytf.yaml (or YTF_MODEL).")
+        env_accounts = os.environ.get("YTF_ACCOUNTS")  # comma-separated override, handy for a quick test
         return Config(
             x_bearer_token=os.environ.get("X_BEARER_TOKEN", ""),
             model=model,
-            top_n=_int("YTF_TOP_N", 100),
-            window_hours=_int("YTF_WINDOW_HOURS", 48),
-            max_tweets_per_account=_int("YTF_MAX_TWEETS_PER_ACCOUNT", 0),
-            max_replies_fetch_per_check=_int("YTF_MAX_REPLIES_FETCH_PER_CHECK", 500),
-            max_replies_scored_per_run=_int("YTF_MAX_REPLIES_SCORED_PER_RUN", 50),
-            max_replies_kept_per_tweet=_int("YTF_MAX_REPLIES_KEPT_PER_TWEET", 1000),
-            web_searches_per_account=_int("YTF_WEB_SEARCHES_PER_ACCOUNT", 5),
-            dossier_days=_int("YTF_DOSSIER_DAYS", 90),
-            dossier_update_hours=_int("YTF_DOSSIER_UPDATE_HOURS", 24),
-            dossier_rebuild_days=_int("YTF_DOSSIER_REBUILD_DAYS", 14),
-            dossier_searches=_int("YTF_DOSSIER_SEARCHES", 10),
-            score_threshold=_int("YTF_SCORE_THRESHOLD", 80),
-            concurrency=_int("YTF_CONCURRENCY", 4),
-            reselect_hours=_int("YTF_RESELECT_HOURS", 6),
-            reply_refresh_minutes=_int("YTF_REPLY_REFRESH_MINUTES", 30),
+            accounts=handles(env_accounts.split(",") if env_accounts else f.get("accounts")),
+            top_n=val("YTF_TOP_N", int(f.get("top_n", 100))),
+            score_threshold=val("YTF_SCORE_THRESHOLD", int(f.get("score_threshold", 80))),
+            refresh_minutes=val("YTF_REFRESH_MINUTES", int(r.get("every_minutes", 30))),
+            window_hours=val("YTF_WINDOW_HOURS", int(r.get("window_hours", 48))),
+            reply_refresh_minutes=val("YTF_REPLY_REFRESH_MINUTES", int(r.get("reply_check_minutes", 30))),
+            reselect_hours=val("YTF_RESELECT_HOURS", int(r.get("rerank_hours", 6))),
+            dossier_days=val("YTF_DOSSIER_DAYS", int(r.get("dossier_days", 90))),
+            dossier_update_hours=val("YTF_DOSSIER_UPDATE_HOURS", int(r.get("dossier_update_hours", 24))),
+            dossier_rebuild_days=val("YTF_DOSSIER_REBUILD_DAYS", int(r.get("dossier_rebuild_days", 14))),
+            max_tweets_per_account=val("YTF_MAX_TWEETS_PER_ACCOUNT", int(lim.get("max_tweets_per_account", 0))),
+            max_replies_fetch_per_check=val("YTF_MAX_REPLIES_FETCH_PER_CHECK",
+                                            int(lim.get("max_replies_fetch_per_check", 500))),
+            max_replies_scored_per_run=val("YTF_MAX_REPLIES_SCORED_PER_RUN",
+                                           int(lim.get("max_replies_scored_per_run", 50))),
+            max_replies_kept_per_tweet=val("YTF_MAX_REPLIES_KEPT_PER_TWEET",
+                                           int(lim.get("max_replies_kept_per_tweet", 1000))),
+            web_searches_per_account=val("YTF_WEB_SEARCHES_PER_ACCOUNT",
+                                         int(lim.get("web_searches_per_post_batch", 5))),
+            dossier_searches=val("YTF_DOSSIER_SEARCHES", int(lim.get("dossier_searches", 10))),
+            concurrency=val("YTF_CONCURRENCY", int(lim.get("concurrency", 4))),
             out_dir=os.environ.get("YTF_OUT_DIR", "out"),
             s3_bucket=os.environ.get("YTF_S3_BUCKET") or None,
             state_dir=os.environ.get("YTF_STATE_DIR", ".ytf-state"),

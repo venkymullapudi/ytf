@@ -1,4 +1,5 @@
-# Scheduled Fargate task that runs the analysis pipeline and writes JSON to the site bucket.
+# Scheduled Fargate task that runs the analysis pipeline and writes JSON to the results bucket.
+# How often it runs comes from refresh.every_minutes in config/ytf.yaml.
 
 resource "aws_ecr_repository" "pipeline" {
   name                 = "${local.name}-pipeline"
@@ -51,21 +52,7 @@ resource "aws_cloudwatch_log_group" "pipeline" {
   retention_in_days = 30
 }
 
-resource "aws_ecs_cluster" "this" {
-  name = local.name
-}
-
 # ---- IAM: execution role (pull image, read secrets, write logs) ----
-data "aws_iam_policy_document" "ecs_assume" {
-  statement {
-    actions = ["sts:AssumeRole"]
-    principals {
-      type        = "Service"
-      identifiers = ["ecs-tasks.amazonaws.com"]
-    }
-  }
-}
-
 resource "aws_iam_role" "exec" {
   name               = "${local.name}-task-exec"
   assume_role_policy = data.aws_iam_policy_document.ecs_assume.json
@@ -98,9 +85,9 @@ resource "aws_iam_role_policy" "task" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Effect = "Allow", Action = ["s3:PutObject", "s3:DeleteObject"], Resource = "${aws_s3_bucket.site.arn}/data/*" },
+      { Effect = "Allow", Action = ["s3:PutObject", "s3:DeleteObject"], Resource = "${aws_s3_bucket.results.arn}/data/*" },
       {
-        Effect    = "Allow", Action = ["s3:ListBucket"], Resource = aws_s3_bucket.site.arn,
+        Effect    = "Allow", Action = ["s3:ListBucket"], Resource = aws_s3_bucket.results.arn,
         Condition = { StringLike = { "s3:prefix" = ["data/*"] } }
       },
       { Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], Resource = "${aws_s3_bucket.state.arn}/*" },
@@ -125,11 +112,9 @@ resource "aws_ecs_task_definition" "pipeline" {
     name      = "pipeline"
     image     = "${aws_ecr_repository.pipeline.repository_url}:latest"
     essential = true
+    # Timings, limits, model and accounts come from config/ytf.yaml inside the image.
     environment = [
-      { name = "YTF_MODEL", value = var.claude_model },
-      { name = "YTF_TOP_N", value = tostring(var.top_n) },
-      { name = "YTF_SCORE_THRESHOLD", value = tostring(var.score_threshold) },
-      { name = "YTF_S3_BUCKET", value = aws_s3_bucket.site.id },
+      { name = "YTF_S3_BUCKET", value = aws_s3_bucket.results.id },
       { name = "YTF_STATE_BUCKET", value = aws_s3_bucket.state.id },
     ]
     secrets = [
@@ -147,18 +132,7 @@ resource "aws_ecs_task_definition" "pipeline" {
   }])
 }
 
-# ---- Networking: default VPC, public subnets, egress only ----
-data "aws_vpc" "default" {
-  default = true
-}
-
-data "aws_subnets" "default" {
-  filter {
-    name   = "vpc-id"
-    values = [data.aws_vpc.default.id]
-  }
-}
-
+# ---- Networking: outbound only ----
 resource "aws_security_group" "pipeline" {
   name        = "${local.name}-pipeline"
   description = "YTF pipeline: outbound HTTPS only"
@@ -200,7 +174,7 @@ resource "aws_iam_role_policy" "scheduler" {
 
 resource "aws_scheduler_schedule" "pipeline" {
   name                         = "${local.name}-pipeline"
-  schedule_expression          = var.schedule_expression
+  schedule_expression          = local.schedule
   schedule_expression_timezone = "UTC"
   flexible_time_window { mode = "OFF" }
   target {
@@ -215,6 +189,6 @@ resource "aws_scheduler_schedule" "pipeline" {
         assign_public_ip = true
       }
     }
-    retry_policy { maximum_retry_attempts = 0 } # the next run is only 30 minutes away
+    retry_policy { maximum_retry_attempts = 0 } # the next scheduled run is soon
   }
 }
