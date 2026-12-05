@@ -1,0 +1,6 @@
+# Optional: copy to terraform.tfvars (git-ignored). Everything has a default.
+# Refresh timings, the model and the X accounts are set in config/ytf.yaml, not here.
+# region             = "us-east-1"
+# domain             = "ytf.dev"   # empty = use the load balancer address over HTTP
+# create_hosted_zone = false       # true only if the domain is NOT registered via Route 53
+# web_tasks          = 1
