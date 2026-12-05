@@ -25,6 +25,10 @@ locals {
   refresh_minutes = tonumber(local.settings.refresh.every_minutes)
   schedule        = local.refresh_minutes == 1 ? "rate(1 minute)" : "rate(${local.refresh_minutes} minutes)"
 
+  llm_provider = lower(try(local.settings.llm.provider, "ergo"))
+  llm_model    = try(local.settings.llm.model, "")
+  use_ergo     = local.llm_provider == "ergo"
+
   use_domain = var.domain != ""
 }
 

@@ -43,8 +43,23 @@ resource "aws_secretsmanager_secret" "x_bearer" {
   name = "${local.name}/x-bearer-token"
 }
 
+# Ergo: key for the web search API the model researches with. Claude: the Anthropic API key.
+resource "aws_secretsmanager_secret" "search" {
+  count = local.use_ergo ? 1 : 0
+  name  = "${local.name}/search-api-key"
+}
+
 resource "aws_secretsmanager_secret" "anthropic" {
-  name = "${local.name}/anthropic-api-key"
+  count = local.use_ergo ? 0 : 1
+  name  = "${local.name}/anthropic-api-key"
+}
+
+locals {
+  model_secret = local.use_ergo ? {
+    env = "SEARCH_API_KEY", arn = aws_secretsmanager_secret.search[0].arn, name = aws_secretsmanager_secret.search[0].name
+    } : {
+    env = "ANTHROPIC_API_KEY", arn = aws_secretsmanager_secret.anthropic[0].arn, name = aws_secretsmanager_secret.anthropic[0].name
+  }
 }
 
 resource "aws_cloudwatch_log_group" "pipeline" {
@@ -69,7 +84,7 @@ resource "aws_iam_role_policy" "exec_secrets" {
     Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow", Action = ["secretsmanager:GetSecretValue"],
-      Resource = [aws_secretsmanager_secret.x_bearer.arn, aws_secretsmanager_secret.anthropic.arn]
+      Resource = [aws_secretsmanager_secret.x_bearer.arn, local.model_secret.arn]
     }]
   })
 }
@@ -119,7 +134,7 @@ resource "aws_ecs_task_definition" "pipeline" {
     ]
     secrets = [
       { name = "X_BEARER_TOKEN", valueFrom = aws_secretsmanager_secret.x_bearer.arn },
-      { name = "ANTHROPIC_API_KEY", valueFrom = aws_secretsmanager_secret.anthropic.arn },
+      { name = local.model_secret.env, valueFrom = local.model_secret.arn },
     ]
     logConfiguration = {
       logDriver = "awslogs"
@@ -191,4 +206,23 @@ resource "aws_scheduler_schedule" "pipeline" {
     }
     retry_policy { maximum_retry_attempts = 0 } # the next scheduled run is soon
   }
+}
+
+# Amazon Ergo on Bedrock: allow calling the model through its cross-Region inference profile
+# (global.* or us.*), which routes to the foundation model in several Regions.
+resource "aws_iam_role_policy" "task_bedrock" {
+  count = local.use_ergo ? 1 : 0
+  role  = aws_iam_role.task.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow",
+      Action = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+      Resource = [
+        "arn:aws:bedrock:*:${data.aws_caller_identity.me.account_id}:inference-profile/${local.llm_model}",
+        "arn:aws:bedrock:*::foundation-model/amazon.ergo-*",
+        "arn:aws:bedrock:::foundation-model/amazon.ergo-*",
+      ]
+    }]
+  })
 }

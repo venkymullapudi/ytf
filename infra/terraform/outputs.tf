@@ -2,6 +2,11 @@ output "site_url" {
   value = local.use_domain ? "https://${var.domain}" : "http://${aws_lb.web.dns_name}"
 }
 
+output "llm" {
+  description = "From llm in config/ytf.yaml."
+  value       = "${local.llm_provider}: ${local.llm_model}"
+}
+
 output "refresh_schedule" {
   description = "From refresh.every_minutes in config/ytf.yaml."
   value       = local.schedule
@@ -28,5 +33,6 @@ output "github_variables" {
 }
 
 output "secret_names" {
-  value = [aws_secretsmanager_secret.x_bearer.name, aws_secretsmanager_secret.anthropic.name]
+  description = "Put the secret values in these (see README)."
+  value       = [aws_secretsmanager_secret.x_bearer.name, local.model_secret.name]
 }

@@ -8,13 +8,13 @@ Each run is incremental. The pipeline keeps state between runs (a private store)
   3. refreshes engagement numbers for the posts it tracks, and drops deleted posts,
   4. pulls new replies (since the last one seen) on every post whose reply count rose,
   5. keeps a 3-month news dossier per person (built once, updated daily, rebuilt every 2 weeks),
-     and runs the Claude analysis (motive, emotion, benefit, correlated with the dossier)
+     and runs the LLM analysis (motive, emotion, benefit, correlated with the dossier)
      only for posts it has not analysed yet,
   6. scores only replies that have not been scored yet (a capped batch per post per run),
   7. refreshes likes on ranked replies, republishes the site JSON, and deletes files
      for accounts that left the list.
 
-    python -m ytf.run            # real run: X API + Claude
+    python -m ytf.run            # real run: X API + Amazon Ergo (or Claude)
     python -m ytf.run --demo     # offline run on fictional fixture data, no API keys needed
 """
 
@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 
 from .analyze import ANALYSIS_FIELDS, AnalysisRefused, Analyzer, Research
 from .config import Config
+from .llm import make_backend
 from .models import Account, Reply, Tweet, to_dict
 from .publish import publish
 from .store import LocalStore, S3Store
@@ -115,7 +116,7 @@ def new_account_state(a: Account) -> dict:
 # ---------------------------------------------------------------- fetching
 def individuals_only(users: list[Account], state: dict, analyzer) -> list[Account]:
     """Keep accounts run by one identifiable person. X's business/government labels are excluded
-    outright; the rest are classified by Claude once and cached."""
+    outright; the rest are classified by the model once and cached."""
     cache = state.setdefault("classified", {})
     for u in users:
         if u.verified_type in ("business", "government") and u.username.lower() not in cache:
@@ -393,7 +394,7 @@ def run(cfg: Config, demo: bool = False, now: datetime | None = None, x=None, an
         x, analyzer, candidates = x or FakeXClient(now), analyzer or DemoAnalyzer(), DEMO_HANDLES
     else:
         x = x or XClient(cfg.x_bearer_token)
-        analyzer = analyzer or Analyzer(cfg.model, cfg.web_searches_per_account, cfg.dossier_searches)
+        analyzer = analyzer or Analyzer(make_backend(cfg), cfg.web_searches_per_account, cfg.dossier_searches)
         candidates = cfg.accounts
         if not candidates:
             raise SystemExit("No accounts listed in config/ytf.yaml.")

@@ -52,8 +52,13 @@ def handles(raw) -> list[str]:
 class Config:
     # Credentials (injected from AWS Secrets Manager in production)
     x_bearer_token: str
-    # Claude model id
+    # Model: provider "ergo" (Amazon Ergo on Bedrock) or "claude" (Anthropic API), and its model id
     model: str
+    llm_provider: str = "ergo"
+    llm_region: str = "us-east-1"  # Bedrock region the pipeline calls (ergo)
+    # Web search used by Ergo (Claude has its own)
+    search_provider: str = "brave"
+    search_api_key: str = ""
     # Candidate X accounts (individuals only are kept)
     accounts: list[str] = field(default_factory=list)
     # Selection
@@ -92,13 +97,20 @@ class Config:
             v = os.environ.get(env)
             return int(v) if (v not in (None, "") and isinstance(default, int)) else (v or default)
 
-        model = os.environ.get("YTF_MODEL") or f.get("model") or ""
+        llm, search = f.get("llm") or {}, f.get("search") or {}
+        provider = (os.environ.get("YTF_LLM_PROVIDER") or llm.get("provider") or "ergo").lower()
+        model = os.environ.get("YTF_MODEL") or llm.get("model") or ""
         if not model:
-            raise SystemExit("No Claude model id: set `model` in config/ytf.yaml (or YTF_MODEL).")
+            raise SystemExit("No model id: set `llm.model` in config/ytf.yaml (or YTF_MODEL).")
         env_accounts = os.environ.get("YTF_ACCOUNTS")  # comma-separated override, handy for a quick test
         return Config(
             x_bearer_token=os.environ.get("X_BEARER_TOKEN", ""),
             model=model,
+            llm_provider=provider,
+            llm_region=os.environ.get("YTF_LLM_REGION") or llm.get("region") or os.environ.get("AWS_REGION")
+            or "us-east-1",
+            search_provider=(search.get("provider") or "brave").lower(),
+            search_api_key=os.environ.get("SEARCH_API_KEY", ""),
             accounts=handles(env_accounts.split(",") if env_accounts else f.get("accounts")),
             top_n=val("YTF_TOP_N", int(f.get("top_n", 100))),
             score_threshold=val("YTF_SCORE_THRESHOLD", int(f.get("score_threshold", 80))),

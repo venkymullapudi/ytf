@@ -2,15 +2,15 @@
 
 **YTF** explains the last 48 hours of posts from the 100 most popular, active **individuals** on X, refreshed every 30 minutes. The working assumption: these people rarely post unless it serves them. Each post is tested against that assumption.
 
-1. **Pick the people.** Start from the X accounts listed in **`config/ytf.yaml`**. Look them up on the official X API and keep only real people. Accounts X labels "business" or "government" are dropped outright. Every other account is classified once by Claude (person vs. brand, outlet, office account, team, group or aggregator), and the result is cached. Keep those that posted in the last 48 hours, rank them by reach × activity, and keep the top 100. Re-rank every 6 hours.
+1. **Pick the people.** Start from the X accounts listed in **`config/ytf.yaml`**. Look them up on the official X API and keep only real people. Accounts X labels "business" or "government" are dropped outright. Every other account is classified once by the model (person vs. brand, outlet, office account, team, group or aggregator), and the result is cached. Keep those that posted in the last 48 hours, rank them by reach × activity, and keep the top 100. Re-rank every 6 hours.
 2. **Collect the posts.** Take every original post from the last 48 hours, and keep pulling new replies on all of them.
-3. **Know their last 3 months.** For each person Claude keeps a sourced news **dossier** of the last 90 days. STAKES summarises their companies, holdings, campaigns, lawsuits and feuds, and what they stand to gain or lose. A dated TIMELINE lists the events. It is built once, updated daily with only the newest news, and rebuilt every 14 days.
-4. **Find the trigger.** Claude searches the web for what happened around each post itself.
-5. **Read the post against it.** For each post Claude gives the **motive** (business, markets & money, political power, image control, self-promotion, personal grievance, ideology, alliance building, distraction, or genuine), the **emotion** (spite, anger, contempt, defiance, vindication, pride, calculated…), **how they benefit**, **why they put it that way**, and **why now**. Each point links to the dossier items and trigger news it rests on, with a confidence level. Only links the research actually found are kept.
+3. **Know their last 3 months.** For each person the model keeps a sourced news **dossier** of the last 90 days. STAKES summarises their companies, holdings, campaigns, lawsuits and feuds, and what they stand to gain or lose. A dated TIMELINE lists the events. It is built once, updated daily with only the newest news, and rebuilt every 14 days.
+4. **Find the trigger.** The model searches the web for what happened around each post itself.
+5. **Read the post against it.** For each post the model gives the **motive** (business, markets & money, political power, image control, self-promotion, personal grievance, ideology, alliance building, distraction, or genuine), the **emotion** (spite, anger, contempt, defiance, vindication, pride, calculated…), **how they benefit**, **why they put it that way**, and **why now**. Each point links to the dossier items and trigger news it rests on, with a confidence level. Only links the research actually found are kept.
 6. **Score the replies.** Each reply gets a 0–100 **YTF score** for how precisely it names the real motive, benefit, emotion or background. Replies scoring **80+** are ranked per post and on a site-wide "Nailed it" leaderboard.
 
 ```
-EventBridge Scheduler (every N min) ──► ECS Fargate task: pipeline ──► X API v2 + Claude API
+EventBridge Scheduler (every N min) ──► ECS Fargate task: pipeline ──► X API v2 + Amazon Ergo (Bedrock) + web search API
                                           │       ▲
                                           │       └── state bucket (private: posts, analyses, run lock)
                                           ▼ JSON
@@ -27,7 +27,8 @@ EventBridge Scheduler (every N min) ──► ECS Fargate task: pipeline ──�
 | `refresh.*` | the 48-hour window, reply re-check gap, re-rank interval, dossier length/update/rebuild |
 | `top_n`, `score_threshold` | how many accounts, and the "nailed it" cut-off |
 | `limits.*` | cost limits (replies fetched/scored per run, web searches, parallelism) |
-| `model` | the Claude model id (required for a real run) |
+| `llm` | the model: Amazon Ergo on Bedrock (`global.amazon.ergo-1.0`) by default, or Claude |
+| `search` | the web search API the model researches news with (Brave Search) |
 | `accounts` | the X handles to consider, in any groups you like |
 
 After editing: push to `main` (the pipeline image includes the file), and if you changed `refresh.every_minutes`, also run `terraform apply` (it reads the same file to set the AWS schedule). Any single value can still be overridden with an environment variable, e.g. `YTF_TOP_N=10` or `YTF_ACCOUNTS=handle1,handle2`.
@@ -67,14 +68,16 @@ cd ../server && pip install -r requirements-dev.txt && pytest -q
 uvicorn app:app --port 8000                                  # open http://localhost:8000
 ```
 
-A real local run: copy `pipeline/.env.example` to `.env`, fill in the keys, set `model` in `config/ytf.yaml`, then `set -a; . ./.env; set +a; YTF_OUT_DIR=../web/data python -m ytf.run`. The web server shows whatever is in `web/data/` when no bucket is set.
+A real local run: copy `pipeline/.env.example` to `.env`, fill in the keys (AWS credentials for Bedrock come from your normal AWS CLI login), then `set -a; . ./.env; set +a; YTF_OUT_DIR=../web/data python -m ytf.run`. The web server shows whatever is in `web/data/` when no bucket is set.
 
 ## Deploy to AWS
 
 ### 1. What you need
 - **An AWS account** and the AWS CLI logged in as an admin (`aws sts get-caller-identity` works).
 - **An X API bearer token** from the X developer portal, on a plan that includes user timelines and recent search. The free tier is not enough.
-- **An Anthropic API key** from console.anthropic.com.
+- **Amazon Ergo access in Bedrock.** Ergo is called through the `global.amazon.ergo-1.0` inference profile (or `us.amazon.ergo-1.0` to stay in US Regions; set it in `llm.model`). If your account needs model access enabled, turn on Amazon Ergo in the Bedrock console (Model access). No API key: the pipeline's AWS role is allowed to call it.
+- **A Brave Search API key** (https://brave.com/search/api/). Ergo has no built-in web search, so the pipeline gives it a `web_search` tool backed by this API.
+- (Only if you switch `llm.provider` to `claude`: an Anthropic API key instead of the search key.)
 - Terraform ≥ 1.6.
 - **A domain (optional).** Without one, the site is served over plain HTTP on the load balancer's address, which is fine for private use. To use one (e.g. `ytf.dev`), register it in Route 53 and set `domain` in `terraform.tfvars`: you get HTTPS with an ACM certificate.
 
@@ -90,7 +93,8 @@ If your AWS account already has a GitHub OIDC provider, set `create_github_oidc_
 ### 3. Store the secrets (kept out of Terraform state)
 ```bash
 aws secretsmanager put-secret-value --secret-id ytf/x-bearer-token    --secret-string "$X_BEARER_TOKEN"
-aws secretsmanager put-secret-value --secret-id ytf/anthropic-api-key --secret-string "$ANTHROPIC_API_KEY"
+aws secretsmanager put-secret-value --secret-id ytf/search-api-key    --secret-string "$SEARCH_API_KEY"
+# with llm.provider: claude, instead: --secret-id ytf/anthropic-api-key --secret-string "$ANTHROPIC_API_KEY"
 ```
 
 ### 4. Connect GitHub Actions
@@ -107,8 +111,9 @@ Limits to know:
 - On a very busy post, replies can arrive faster than 50 per run are scored. The backlog is worked through most-liked first, and the site shows how many are still queued.
 
 Rough costs, estimated and not measured:
-- **Claude, dossiers:** the first run builds 100 dossiers with up to 10 web searches each. After that, about 100 daily updates (3 searches each) plus about 7 rebuilds a day. This is a fixed daily cost no matter how much people post.
-- **Claude, posts:** one research call and one analysis call per batch of up to 10 new posts per account, plus one small scoring call per post per run while it has unscored replies. With every post and every reply in scope, reply scoring is the main cost. It scales with how many replies the 100 accounts attract, up to 50 per post per run. Lower `YTF_MAX_REPLIES_SCORED_PER_RUN`, or raise `YTF_REPLY_REFRESH_MINUTES`, to cut it.
+- **Ergo, dossiers:** the first run builds 100 dossiers with up to 10 web searches each. After that, about 100 daily updates (3 searches each) plus about 7 rebuilds a day. This is a fixed daily cost no matter how much people post.
+- **Ergo, posts:** one research call and one analysis call per batch of up to 10 new posts per account, plus one small scoring call per post per run while it has unscored replies. With every post and every reply in scope, reply scoring is the main cost. It scales with how many replies the 100 accounts attract, up to 50 per post per run. Lower `limits.max_replies_scored_per_run`, or raise `refresh.reply_check_minutes`, to cut it. Ergo on Bedrock is priced at $1 per million input tokens and $3 per million output tokens, well below most frontier models, so this is much cheaper than with Claude.
+- **Web search:** every search the model makes is one Brave Search API query (up to about 100 × 10 for the first dossiers, then roughly 100 × 3 a day plus the post research). Check Brave's current plan prices.
 - **X API:** every run makes about 100 timeline calls, a few batched lookups, and one or more reply searches for each post whose reply count rose. That can be hundreds of searches per run for busy accounts. Check this against your X plan's limits and price; it is likely the biggest cost.
 - **AWS:** the always-on web server (one small Fargate task, about $9 a month) and its load balancer (about $16–20 a month) are the fixed part. Add 48 short pipeline runs a day, S3, logs and two secrets: roughly $30–40 a month in total. A domain adds about $14 a year plus $0.50 a month for the hosted zone.
 

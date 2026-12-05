@@ -1,4 +1,4 @@
-"""Claude-powered analysis.
+"""LLM analysis (Amazon Ergo on Bedrock, or Claude: see llm.py and `llm.provider` in config/ytf.yaml).
 
 Per account (cached in state, refreshed on a schedule):
   classify_accounts() - is this account a real individual (not a brand, outlet, office or bot)?
@@ -22,13 +22,9 @@ import logging
 import re
 from dataclasses import dataclass, field
 
-import anthropic
-
 from .models import Account, Tweet
 
 log = logging.getLogger(__name__)
-
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 MOTIVES = [
     "business",              # company, product, deal, hiring, competition
@@ -216,67 +212,23 @@ class AnalysisRefused(Exception):
     pass
 
 
-def _text(resp) -> str:
-    return "".join(b.text for b in resp.content if b.type == "text")
-
-
 class Analyzer:
-    def __init__(self, model: str, web_searches: int = 5, dossier_searches: int = 10,
-                 client: anthropic.Anthropic | None = None):
-        self.model = model
+    """The analysis steps. Model calls go through a backend (llm.ErgoBackend or llm.ClaudeBackend) with:
+      search(system, content, max_uses, what) -> Research      research with web search, sources collected
+      structured(system, content, schema, effort, what, max_tokens) -> dict   JSON matching schema
+    """
+
+    def __init__(self, backend, web_searches: int = 5, dossier_searches: int = 10):
+        self.backend = backend
         self.web_searches = web_searches
         self.dossier_searches = dossier_searches
-        self.client = client or anthropic.Anthropic(max_retries=4)
 
-    # ---- shared helpers ---------------------------------------------------
     def _search(self, system: str, content: str, max_uses: int, what: str) -> Research:
-        """One turn with the server-side web search tool; collects every result URL as a source."""
-        messages: list = [{"role": "user", "content": content}]
-        sources: dict[str, dict] = {}
-        resp = None
-        for _ in range(4):  # resume on pause_turn (long server-tool turns)
-            with self.client.beta.messages.stream(
-                model=self.model,
-                max_tokens=32000,
-                betas=[FALLBACK_BETA],
-                fallbacks="default",
-                thinking={"type": "adaptive"},
-                output_config={"effort": "medium"},
-                system=system,
-                tools=[{"type": "web_search_20260209", "name": "web_search", "max_uses": max_uses}],
-                messages=messages,
-            ) as stream:
-                resp = stream.get_final_message()
-            for block in resp.content:
-                if block.type == "web_search_tool_result" and isinstance(block.content, list):
-                    for r in block.content:
-                        if getattr(r, "url", None):
-                            sources[r.url] = {"title": getattr(r, "title", r.url), "url": r.url}
-            if resp.stop_reason != "pause_turn":
-                break
-            messages = messages + [{"role": "assistant", "content": resp.content}]
-        if resp is None or resp.stop_reason == "refusal":
-            raise AnalysisRefused(f"{what} declined")
-        return Research(brief=_text(resp).strip(), sources=list(sources.values()))
+        return self.backend.search(system, content, max_uses, what)
 
     def _structured(self, system: str, content: str, schema: dict, effort: str, what: str,
                     max_tokens: int = 64000) -> dict:
-        with self.client.beta.messages.stream(
-            model=self.model,
-            max_tokens=max_tokens,
-            betas=[FALLBACK_BETA],
-            fallbacks="default",
-            thinking={"type": "adaptive"},
-            output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
-            system=system,
-            messages=[{"role": "user", "content": content}],
-        ) as stream:
-            resp = stream.get_final_message()
-        if resp.stop_reason == "refusal":
-            raise AnalysisRefused(f"{what} declined")
-        if resp.stop_reason == "max_tokens":
-            raise RuntimeError(f"{what} output truncated")
-        return json.loads(_text(resp))
+        return self.backend.structured(system, content, schema, effort, what, max_tokens)
 
     # ---- per account ------------------------------------------------------
     def classify_accounts(self, accounts: list[Account]) -> dict[str, dict]:

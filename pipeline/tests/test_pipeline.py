@@ -240,15 +240,16 @@ def test_config_file_is_loaded_and_env_overrides(tmp_path, monkeypatch):
 
     cfg_file = tmp_path / "ytf.yaml"
     cfg_file.write_text(
-        "model: some-model\n"
+        "llm: {provider: ergo, model: some-model, region: eu-west-1}\n"
         "refresh: {every_minutes: 15, window_hours: 24, reply_check_minutes: 20}\n"
         "top_n: 5\n"
         "accounts:\n  group_a: [alice, '@Bob']\n  group_b: [ALICE, carol]\n"
     )
-    for k in ("YTF_MODEL", "YTF_TOP_N", "YTF_ACCOUNTS", "YTF_WINDOW_HOURS"):
+    for k in ("YTF_MODEL", "YTF_TOP_N", "YTF_ACCOUNTS", "YTF_WINDOW_HOURS", "YTF_LLM_PROVIDER", "YTF_LLM_REGION"):
         monkeypatch.delenv(k, raising=False)
     cfg = Config.from_env(cfg_file)
     assert cfg.model == "some-model" and cfg.top_n == 5
+    assert (cfg.llm_provider, cfg.llm_region) == ("ergo", "eu-west-1")
     assert (cfg.refresh_minutes, cfg.window_hours, cfg.reply_refresh_minutes) == (15, 24, 20)
     assert cfg.accounts == ["alice", "Bob", "carol"]
     assert cfg.dossier_days == 90  # default when not in the file

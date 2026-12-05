@@ -8,8 +8,18 @@
 #   - Terraform, for the AWS schedule (`refresh.every_minutes`): run `terraform apply` after changing it
 # Any value can still be overridden for one run with an environment variable (YTF_<NAME>, e.g. YTF_TOP_N=10).
 
-# Claude model id the pipeline calls (required for a real run).
-model: ""
+# ------------------------------------------------------------------ the model
+# Amazon Ergo on Amazon Bedrock (default). Ergo is called through a cross-Region inference profile:
+#   global.amazon.ergo-1.0  (any commercial Region)   or   us.amazon.ergo-1.0  (US Regions only)
+# To use Claude instead: provider: claude, model: <a Claude model id> (and set the Anthropic key).
+llm:
+  provider: ergo
+  model: global.amazon.ergo-1.0
+  region: us-east-1            # Bedrock Region the pipeline calls
+
+# Web search the model uses to research news (needed for Ergo; Claude has its own).
+search:
+  provider: brave              # Brave Search API; the key goes in AWS Secrets Manager (ytf/search-api-key)
 
 # ------------------------------------------------------------------ refresh timings
 refresh:
@@ -37,7 +47,7 @@ limits:
 
 # ------------------------------------------------------------------ X accounts
 # Handles without the @. Individuals only: brands, outlets, office accounts and teams are
-# filtered out anyway (X's business/government labels, then a one-off Claude check per account).
+# filtered out anyway (X's business/government labels, then a one-off model check per account).
 # Keep the list longer than top_n so quiet accounts can drop out. Unknown handles are skipped.
 accounts:
   tech_and_business:
